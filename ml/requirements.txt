@@ -4,3 +4,5 @@ scikit-learn>=1.1.0
 openpyxl>=3.1.0
 matplotlib>=3.5.0
 scipy>=1.8.0
+shap
+joblib

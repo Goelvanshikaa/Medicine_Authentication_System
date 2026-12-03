@@ -1,0 +1,9 @@
+,precision,recall,f1-score,support
+Aciloc150,1.0,1.0,1.0,1.0
+Dolonex,1.0,1.0,1.0,1.0
+Domperidone,1.0,1.0,1.0,1.0
+Etoricoxib,0.0,0.0,0.0,1.0
+Montelukast,0.5,1.0,0.6666666666666666,1.0
+accuracy,0.8,0.8,0.8,0.8
+macro avg,0.7,0.8,0.7333333333333333,5.0
+weighted avg,0.7,0.8,0.7333333333333333,5.0

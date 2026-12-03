@@ -1,12 +1,17 @@
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
-import joblib
 
-from sklearn.covariance import EmpiricalCovariance
+from sklearn.covariance import LedoitWolf
+from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
 
+
+# ============================================================
+# IMPORT CONFIGURATION AND PREPROCESSOR
+# ============================================================
 
 try:
     from .config import (
@@ -14,22 +19,21 @@ try:
         TARGET,
         GROUP,
         TRAIN_PATH,
-        MODEL_DIR
+        MODEL_DIR,
     )
 
-    from .preprocessing import AS7262Preprocessor
+    from .preprocessing import AS7343Preprocessor
 
 except ImportError:  # pragma: no cover
-
     from config import (
         CHANNELS,
         TARGET,
         GROUP,
         TRAIN_PATH,
-        MODEL_DIR
+        MODEL_DIR,
     )
 
-    from preprocessing import AS7262Preprocessor
+    from preprocessing import AS7343Preprocessor
 
 
 # ============================================================
@@ -37,16 +41,21 @@ except ImportError:  # pragma: no cover
 # ============================================================
 
 MODEL_DIR = Path(MODEL_DIR)
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
-MODEL_DIR.mkdir(
-    parents=True,
-    exist_ok=True
-)
+ANOMALY_MODEL_PATH = MODEL_DIR / "anomaly_model.joblib"
 
-ANOMALY_MODEL_PATH = (
-    MODEL_DIR /
-    "anomaly_model.joblib"
-)
+SENSOR_NAME = "AS7343"
+
+MODEL_VERSION = "2.0"
+
+# Minimum number of independent physical samples required
+# for building a medicine-specific reference profile.
+MIN_PHYSICAL_SAMPLES_PER_MEDICINE = 3
+
+# The current dataset contains only genuine medicine.
+# Therefore, every training measurement is treated as a
+# genuine reference measurement.
 
 
 # ============================================================
@@ -58,87 +67,159 @@ def load_training_data():
     train_path = Path(TRAIN_PATH)
 
     if not train_path.exists():
-
         raise FileNotFoundError(
-            f"Training dataset not found:\n"
-            f"{train_path}"
+            f"Training dataset not found:\n{train_path}"
         )
 
-    df = pd.read_csv(
-        train_path
-    )
+    df = pd.read_csv(train_path)
 
-    required_columns = (
-        CHANNELS +
-        [
-            TARGET,
-            GROUP
+    required_columns = CHANNELS + [TARGET, GROUP]
+
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            "Missing required columns in train.csv: "
+            f"{missing_columns}"
+        )
+
+    if df.empty:
+        raise ValueError(
+            "The training dataset is empty."
+        )
+
+    # --------------------------------------------------------
+    # Validate medicine labels
+    # --------------------------------------------------------
+
+    if df[TARGET].isna().any():
+        raise ValueError(
+            f"Missing values found in target column '{TARGET}'."
+        )
+
+    df[TARGET] = df[TARGET].astype(str).str.strip()
+
+    if (df[TARGET] == "").any():
+        raise ValueError(
+            "Empty medicine labels found in the dataset."
+        )
+
+    # --------------------------------------------------------
+    # Validate physical sample identifiers
+    # --------------------------------------------------------
+
+    if df[GROUP].isna().any():
+        raise ValueError(
+            f"Missing values found in '{GROUP}'. "
+            "Every measurement must belong to a physical sample."
+        )
+
+    df[GROUP] = df[GROUP].astype(str).str.strip()
+
+    if (df[GROUP] == "").any():
+        raise ValueError(
+            "Empty sample_id values found in the dataset."
+        )
+
+    # --------------------------------------------------------
+    # Validate spectral measurements
+    # --------------------------------------------------------
+
+    for channel in CHANNELS:
+
+        df[channel] = pd.to_numeric(
+            df[channel],
+            errors="coerce"
+        )
+
+    spectral_data = df[CHANNELS].to_numpy(dtype=float)
+
+    if not np.isfinite(spectral_data).all():
+
+        invalid_counts = (
+            df[CHANNELS]
+            .isna()
+            .sum()
+        )
+
+        invalid_counts = invalid_counts[
+            invalid_counts > 0
         ]
-    )
 
-    for column in required_columns:
+        raise ValueError(
+            "Missing or non-finite spectral measurements found.\n"
+            f"{invalid_counts.to_dict()}"
+        )
 
-        if column not in df.columns:
+    # --------------------------------------------------------
+    # Current dataset contains only genuine medicines
+    # --------------------------------------------------------
 
-            raise ValueError(
-                f"Missing required column "
-                f"'{column}' in training dataset."
-            )
+    genuine_df = df.copy()
 
-    print(
-        "\n" + "=" * 60
-    )
-
-    print(
-        "ANOMALY TRAINING DATA"
-    )
+    print("\n" + "=" * 65)
+    print("AS7343 ANOMALY TRAINING DATA")
+    print("=" * 65)
 
     print(
-        "=" * 60
+        f"\nDataset shape: {genuine_df.shape}"
     )
 
     print(
-        "\nDataset shape:",
-        df.shape
+        "\nTraining unit: Individual measurement"
     )
 
     print(
-        "\nObservations per medicine:"
+        "Reference type: Genuine medicine"
     )
 
     print(
-        df[TARGET].value_counts()
+        f"Total measurements: {len(genuine_df)}"
+    )
+
+    print(
+        f"Total physical samples: "
+        f"{genuine_df[GROUP].nunique()}"
+    )
+
+    print(
+        "\nMeasurements per medicine:"
+    )
+
+    print(
+        genuine_df[TARGET].value_counts()
     )
 
     print(
         "\nPhysical samples per medicine:"
     )
 
-    print(
-        df.groupby(TARGET)[GROUP]
+    physical_sample_counts = (
+        genuine_df.groupby(TARGET)[GROUP]
         .nunique()
     )
 
-    return df
+    print(physical_sample_counts)
+
+    return genuine_df
 
 
 # ============================================================
-# CREATE PREPROCESSOR
+# CREATE AS7343 PREPROCESSOR
 # ============================================================
 
 def create_preprocessor():
 
-    return AS7262Preprocessor(
-
+    return AS7343Preprocessor(
         use_normalized=True,
-
         use_ratios=True,
-
         use_differences=True,
-
         use_slopes=True,
-
-        use_standard_scaling=False
+        use_standard_scaling=False,
     )
 
 
@@ -148,104 +229,235 @@ def create_preprocessor():
 
 def create_engineered_features(
     df,
-    preprocessor
+    preprocessor,
 ):
 
-    X = df[
-        CHANNELS
-    ]
+    X = df[CHANNELS].copy()
 
-    X_features = (
-        preprocessor.fit_transform(
-            X
-        )
-    )
+    print("\n" + "=" * 65)
+    print("FEATURE ENGINEERING")
+    print("=" * 65)
 
-    feature_names = (
-        preprocessor
-        .get_feature_names_out()
+    # Fit preprocessing on the genuine training measurements.
+    # The same fitted preprocessor must be reused during inference.
+
+    transformed = preprocessor.fit_transform(X)
+
+    feature_names = list(
+        preprocessor.get_feature_names_out()
     )
 
     X_features = pd.DataFrame(
-        X_features,
+        np.asarray(transformed),
         columns=feature_names,
-        index=df.index
+        index=df.index,
     )
 
     # --------------------------------------------------------
-    # Replace invalid values
+    # Handle invalid engineered values
     # --------------------------------------------------------
 
     X_features = X_features.replace(
         [np.inf, -np.inf],
-        np.nan
+        np.nan,
     )
 
-    # Use column medians calculated from the training data.
-    X_features = X_features.fillna(
-        X_features.median()
+    # Remove features that are entirely missing.
+    all_missing_features = [
+        column
+        for column in X_features.columns
+        if X_features[column].isna().all()
+    ]
+
+    if all_missing_features:
+        raise ValueError(
+            "The preprocessor generated entirely missing features: "
+            f"{all_missing_features}"
+        )
+
+    if X_features.empty or X_features.shape[1] == 0:
+        raise ValueError(
+            "No usable features were generated."
+        )
+
+    print(
+        f"\nNumber of measurements: {len(X_features)}"
     )
+
+    print(
+        f"Number of engineered features: "
+        f"{X_features.shape[1]}"
+    )
+
+    print("\nEngineered feature names:")
+
+    for feature in X_features.columns:
+        print(f"  - {feature}")
 
     return X_features
 
 
 # ============================================================
-# BUILD MEDICINE REFERENCE PROFILE
+# FIT FEATURE IMPUTER
+# ============================================================
+
+def fit_feature_imputer(X_features):
+
+    print("\n" + "=" * 65)
+    print("FEATURE IMPUTATION")
+    print("=" * 65)
+
+    imputer = SimpleImputer(
+        strategy="median"
+    )
+
+    X_imputed = imputer.fit_transform(
+        X_features
+    )
+
+    X_imputed = np.asarray(
+        X_imputed,
+        dtype=float,
+    )
+
+    if not np.isfinite(X_imputed).all():
+        raise ValueError(
+            "Non-finite values remain after feature imputation."
+        )
+
+    print(
+        f"\nFeature count after imputation: "
+        f"{X_imputed.shape[1]}"
+    )
+
+    return imputer, X_imputed
+
+
+# ============================================================
+# BUILD MEDICINE-SPECIFIC REFERENCE PROFILE
 # ============================================================
 
 def build_medicine_profile(
-    X,
-    medicine
+    X_medicine,
+    medicine,
+    sample_ids,
+    feature_names,
 ):
 
-    print(
-        f"\nBuilding reference profile: "
-        f"{medicine}"
+    print("\n" + "-" * 65)
+    print(f"Building reference profile: {medicine}")
+    print("-" * 65)
+
+    n_measurements = len(X_medicine)
+
+    n_physical_samples = len(
+        np.unique(sample_ids)
     )
 
     print(
-        f"Number of observations: "
-        f"{len(X)}"
+        f"Individual measurements: {n_measurements}"
+    )
+
+    print(
+        f"Independent physical samples: "
+        f"{n_physical_samples}"
     )
 
     # --------------------------------------------------------
-    # Scaling
+    # Standardize features for this medicine
     # --------------------------------------------------------
 
     scaler = StandardScaler()
 
     X_scaled = scaler.fit_transform(
-        X
+        X_medicine
     )
 
     # --------------------------------------------------------
-    # Covariance estimation
+    # Estimate covariance
     # --------------------------------------------------------
 
-    covariance = EmpiricalCovariance(
+    # LedoitWolf applies covariance shrinkage.
+    # This is generally more stable than ordinary empirical
+    # covariance when the number of features is relatively
+    # large compared with the number of training observations.
+
+    covariance = LedoitWolf(
         assume_centered=False
     )
 
-    covariance.fit(
+    covariance.fit(X_scaled)
+
+    # --------------------------------------------------------
+    # Calculate individual measurement anomaly scores
+    # --------------------------------------------------------
+
+    measurement_scores = covariance.mahalanobis(
         X_scaled
     )
 
+    measurement_scores = np.asarray(
+        measurement_scores,
+        dtype=float,
+    )
+
+    if not np.isfinite(measurement_scores).all():
+        raise ValueError(
+            f"Invalid anomaly scores generated for {medicine}."
+        )
+
     # --------------------------------------------------------
-    # Reference anomaly scores
+    # Calculate physical-sample-level scores
     # --------------------------------------------------------
 
-    scores = covariance.mahalanobis(
-        X_scaled
+    # Multiple measurements from one physical sample are
+    # correlated. Therefore, they must not be treated as
+    # independent physical samples during calibration.
+
+    score_df = pd.DataFrame({
+        "sample_id": sample_ids,
+        "anomaly_score": measurement_scores,
+    })
+
+    sample_score_df = (
+        score_df.groupby("sample_id")["anomaly_score"]
+        .median()
+        .reset_index()
+    )
+
+    training_sample_scores = (
+        sample_score_df["anomaly_score"]
+        .to_numpy(dtype=float)
+    )
+
+    training_sample_ids = (
+        sample_score_df["sample_id"]
+        .astype(str)
+        .to_list()
+    )
+
+    # --------------------------------------------------------
+    # Print profile statistics
+    # --------------------------------------------------------
+
+    print(
+        f"\nMean measurement score: "
+        f"{np.mean(measurement_scores):.4f}"
     )
 
     print(
-        f"Mean score: "
-        f"{np.mean(scores):.4f}"
+        f"Median measurement score: "
+        f"{np.median(measurement_scores):.4f}"
     )
 
     print(
-        f"Maximum score: "
-        f"{np.max(scores):.4f}"
+        f"Mean physical-sample score: "
+        f"{np.mean(training_sample_scores):.4f}"
+    )
+
+    print(
+        f"Median physical-sample score: "
+        f"{np.median(training_sample_scores):.4f}"
     )
 
     # --------------------------------------------------------
@@ -254,23 +466,25 @@ def build_medicine_profile(
 
     profile = {
 
-        "medicine":
-            medicine,
+        "medicine": medicine,
 
-        "scaler":
-            scaler,
+        "scaler": scaler,
 
-        "covariance":
-            covariance,
+        "covariance": covariance,
 
-        "training_scores":
-            scores,
+        # Scores for individual measurements.
+        "training_scores": measurement_scores,
 
-        "n_samples":
-            len(X),
+        # Scores aggregated by physical sample.
+        "training_sample_scores": training_sample_scores,
 
-        "feature_names":
-            list(X.columns)
+        "training_sample_ids": training_sample_ids,
+
+        "n_measurements": n_measurements,
+
+        "n_reference_samples": n_physical_samples,
+
+        "feature_names": list(feature_names),
     }
 
     return profile
@@ -282,219 +496,250 @@ def build_medicine_profile(
 
 def train_medicine_aware_model(
     df,
-    X_features
+    X_features,
 ):
 
     profiles = {}
 
     medicines = sorted(
-        df[TARGET]
-        .dropna()
-        .unique()
+        df[TARGET].unique()
     )
 
-    print(
-        "\n" + "=" * 60
+    print("\n" + "=" * 65)
+    print("BUILDING MEDICINE-AWARE ANOMALY MODEL")
+    print("=" * 65)
+
+    # --------------------------------------------------------
+    # Fit one shared imputer on all genuine training rows
+    # --------------------------------------------------------
+
+    imputer, X_imputed = fit_feature_imputer(
+        X_features
     )
 
-    print(
-        "BUILDING MEDICINE-AWARE REFERENCE MODEL"
+    # Map the imputed array back to measurement indices.
+    X_imputed_df = pd.DataFrame(
+        X_imputed,
+        index=df.index,
     )
 
-    print(
-        "=" * 60
-    )
+    # --------------------------------------------------------
+    # Build a separate profile for each medicine
+    # --------------------------------------------------------
 
     for medicine in medicines:
 
-        # ----------------------------------------------------
-        # Select only this medicine
-        # ----------------------------------------------------
-
         mask = (
-            df[TARGET]
-            == medicine
+            df[TARGET] == medicine
         )
+
+        medicine_df = df.loc[mask]
 
         X_medicine = (
-            X_features.loc[mask]
+            X_imputed_df.loc[mask]
+            .to_numpy(dtype=float)
+        )
+
+        sample_ids = (
+            medicine_df[GROUP]
+            .astype(str)
+            .to_numpy()
+        )
+
+        physical_sample_count = len(
+            np.unique(sample_ids)
+        )
+
+        print("\n" + "-" * 65)
+        print(f"Medicine: {medicine}")
+        print(
+            f"Measurements: {len(medicine_df)}"
+        )
+        print(
+            f"Physical samples: {physical_sample_count}"
         )
 
         # ----------------------------------------------------
-        # Require enough observations
+        # Require enough independent physical samples
         # ----------------------------------------------------
 
-        if len(X_medicine) < 3:
+        if (
+            physical_sample_count
+            < MIN_PHYSICAL_SAMPLES_PER_MEDICINE
+        ):
 
             print(
-                f"\nSkipping {medicine}: "
-                f"only {len(X_medicine)} observations."
+                f"Skipping {medicine}: requires at least "
+                f"{MIN_PHYSICAL_SAMPLES_PER_MEDICINE} "
+                "physical samples in the training split."
             )
 
             continue
 
         # ----------------------------------------------------
-        # Build reference profile
+        # Build profile
         # ----------------------------------------------------
 
-        profile = (
-            build_medicine_profile(
-                X_medicine,
-                medicine
-            )
+        profile = build_medicine_profile(
+            X_medicine=X_medicine,
+            medicine=medicine,
+            sample_ids=sample_ids,
+            feature_names=X_features.columns,
         )
 
-        profiles[
-            medicine
-        ] = profile
+        profiles[medicine] = profile
 
     if not profiles:
-
         raise ValueError(
-            "No medicine has enough observations "
-            "to build an anomaly reference profile."
+            "No medicine has enough physical samples to "
+            "build an anomaly reference profile."
         )
 
-    return profiles
+    return profiles, imputer
 
 
 # ============================================================
-# SAVE MODEL
+# SAVE ANOMALY MODEL
 # ============================================================
 
 def save_model(
     profiles,
     preprocessor,
-    feature_names
+    imputer,
+    feature_names,
 ):
 
     model_package = {
 
         # ----------------------------------------------------
-        # Version
+        # Model information
         # ----------------------------------------------------
 
-        "model_type":
-            "medicine_aware_mahalanobis",
+        "model_type": "medicine_aware_mahalanobis",
 
-        "version":
-            "1.0",
+        "version": MODEL_VERSION,
 
-        # ----------------------------------------------------
-        # Preprocessing
-        # ----------------------------------------------------
+        "sensor": SENSOR_NAME,
 
-        "preprocessor":
-            preprocessor,
+        "training_unit": "individual_measurement",
 
-        "channels":
-            CHANNELS,
-
-        "feature_names":
-            list(feature_names),
+        "calibration_unit": "physical_sample",
 
         # ----------------------------------------------------
-        # Target
+        # Dataset information
         # ----------------------------------------------------
 
-        "target":
-            TARGET,
+        "channels": list(CHANNELS),
+
+        "target": TARGET,
+
+        "group": GROUP,
+
+        # All current training observations are genuine.
+        "genuine_label": "GENUINE",
+
+        # ----------------------------------------------------
+        # Preprocessing objects
+        # ----------------------------------------------------
+
+        "preprocessor": preprocessor,
+
+        "imputer": imputer,
+
+        "feature_names": list(feature_names),
 
         # ----------------------------------------------------
         # Medicine-specific profiles
         # ----------------------------------------------------
 
-        "medicine_profiles":
-            profiles
+        "medicine_profiles": profiles,
     }
 
     joblib.dump(
         model_package,
-        ANOMALY_MODEL_PATH
+        ANOMALY_MODEL_PATH,
     )
+
+    print("\n" + "=" * 65)
+    print("ANOMALY MODEL SAVED")
+    print("=" * 65)
 
     print(
-        "\n" + "=" * 60
+        f"\nModel path:\n{ANOMALY_MODEL_PATH}"
     )
 
-    print(
-        "ANOMALY MODEL SAVED"
-    )
-
-    print(
-        "=" * 60
-    )
-
-    print(
-        "\nModel path:"
-    )
-
-    print(
-        ANOMALY_MODEL_PATH
-    )
-
-    print(
-        "\nMedicines included:"
-    )
-
-    for medicine in profiles:
-
-        print(
-            f"  - {medicine}"
-        )
-
-
-# ============================================================
-# PRINT SUMMARY
-# ============================================================
-
-def print_model_summary(
-    profiles
-):
-
-    print(
-        "\n" + "=" * 60
-    )
-
-    print(
-        "MODEL SUMMARY"
-    )
-
-    print(
-        "=" * 60
-    )
+    print("\nMedicines included:")
 
     for medicine, profile in profiles.items():
 
-        scores = (
-            profile[
-                "training_scores"
-            ]
+        print(
+            f"  - {medicine}: "
+            f"{profile['n_measurements']} measurements, "
+            f"{profile['n_reference_samples']} physical samples"
         )
 
-        print(
-            f"\n{medicine}"
-        )
 
-        print(
-            f"  Samples : "
-            f"{profile['n_samples']}"
-        )
+# ============================================================
+# PRINT MODEL SUMMARY
+# ============================================================
 
-        print(
-            f"  Mean    : "
-            f"{np.mean(scores):.4f}"
-        )
+def print_model_summary(profiles):
 
-        print(
-            f"  Median  : "
-            f"{np.median(scores):.4f}"
-        )
+    print("\n" + "=" * 65)
+    print("ANOMALY MODEL SUMMARY")
+    print("=" * 65)
 
-        print(
-            f"  Maximum : "
-            f"{np.max(scores):.4f}"
+    summary_rows = []
+
+    for medicine, profile in profiles.items():
+
+        measurement_scores = profile[
+            "training_scores"
+        ]
+
+        sample_scores = profile[
+            "training_sample_scores"
+        ]
+
+        summary_rows.append({
+
+            "medicine": medicine,
+
+            "measurements": profile[
+                "n_measurements"
+            ],
+
+            "physical_samples": profile[
+                "n_reference_samples"
+            ],
+
+            "mean_measurement_score": np.mean(
+                measurement_scores
+            ),
+
+            "median_measurement_score": np.median(
+                measurement_scores
+            ),
+
+            "mean_sample_score": np.mean(
+                sample_scores
+            ),
+
+            "median_sample_score": np.median(
+                sample_scores
+            ),
+
+        })
+
+    summary_df = pd.DataFrame(
+        summary_rows
+    )
+
+    print(
+        summary_df.to_string(
+            index=False
         )
+    )
 
 
 # ============================================================
@@ -503,64 +748,43 @@ def print_model_summary(
 
 def main():
 
-    print(
-        "\nStarting medicine-aware "
-        "anomaly-model training..."
-    )
+    print("\n")
+    print("=" * 65)
+    print("STARTING AS7343 MEDICINE-AWARE ANOMALY TRAINING")
+    print("=" * 65)
 
     # --------------------------------------------------------
-    # Load data
+    # 1. Load training data
     # --------------------------------------------------------
 
     df = load_training_data()
 
     # --------------------------------------------------------
-    # Create ONE preprocessing object
+    # 2. Create preprocessor
     # --------------------------------------------------------
 
-    preprocessor = (
-        create_preprocessor()
+    preprocessor = create_preprocessor()
+
+    # --------------------------------------------------------
+    # 3. Generate engineered features
+    # --------------------------------------------------------
+
+    X_features = create_engineered_features(
+        df,
+        preprocessor,
     )
 
     # --------------------------------------------------------
-    # Engineer features
+    # 4. Train medicine-specific anomaly profiles
     # --------------------------------------------------------
 
-    X_features = (
-        create_engineered_features(
-            df,
-            preprocessor
-        )
-    )
-
-    print(
-        "\nEngineered feature count:",
-        X_features.shape[1]
-    )
-
-    print(
-        "\nEngineered features:"
-    )
-
-    for feature in X_features.columns:
-
-        print(
-            f"  {feature}"
-        )
-
-    # --------------------------------------------------------
-    # Train medicine-aware profiles
-    # --------------------------------------------------------
-
-    profiles = (
-        train_medicine_aware_model(
-            df,
-            X_features
-        )
+    profiles, imputer = train_medicine_aware_model(
+        df,
+        X_features,
     )
 
     # --------------------------------------------------------
-    # Print summary
+    # 5. Print summary
     # --------------------------------------------------------
 
     print_model_summary(
@@ -568,26 +792,19 @@ def main():
     )
 
     # --------------------------------------------------------
-    # Save
+    # 6. Save complete model package
     # --------------------------------------------------------
 
     save_model(
-        profiles,
-        preprocessor,
-        X_features.columns
+        profiles=profiles,
+        preprocessor=preprocessor,
+        imputer=imputer,
+        feature_names=X_features.columns,
     )
 
-    print(
-        "\n" + "=" * 60
-    )
-
-    print(
-        "MEDICINE-AWARE ANOMALY TRAINING COMPLETED"
-    )
-
-    print(
-        "=" * 60
-    )
+    print("\n" + "=" * 65)
+    print("AS7343 ANOMALY TRAINING COMPLETED")
+    print("=" * 65)
 
 
 # ============================================================
@@ -595,5 +812,4 @@ def main():
 # ============================================================
 
 if __name__ == "__main__":
-
     main()

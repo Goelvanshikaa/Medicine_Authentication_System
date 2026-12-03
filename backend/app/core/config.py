@@ -5,7 +5,7 @@ from typing import Optional
 class Settings(BaseSettings):
     device_id: str = "PI_001"
     database_url: str = "sqlite:///./local_scans.db"
-    arduino_serial_port: str = "COM3"
+    arduino_serial_port: str = "auto"
     arduino_baud_rate: int = 115200
     arduino_timeout: float = 15.0
     postgres_url: Optional[str] = None

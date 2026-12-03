@@ -1,6 +1,13 @@
-from pydantic import BaseModel, ConfigDict, Field
-from typing import Dict, List, Literal, Optional
+
 from datetime import date, datetime
+from typing import Dict, List, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+# ============================================================
+# BATCH SCHEMAS
+# ============================================================
 
 class BatchBase(BaseModel):
     batch_id: str
@@ -10,63 +17,92 @@ class BatchBase(BaseModel):
     manufacturing_date: Optional[date] = None
     expiry_date: Optional[date] = None
 
+
 class BatchCreate(BatchBase):
     pass
 
+
 class BatchResponse(BatchBase):
     created_at: datetime
+
     model_config = ConfigDict(from_attributes=True)
 
 
-class MLClassification(BaseModel):
-    medicine: Optional[str] = None
-    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    status: Optional[Literal["HIGH", "MEDIUM", "LOW"]] = None
-    explanation: Optional[str] = None
+# ============================================================
+# ML EXPLAINABILITY SCHEMAS
+# ============================================================
+
+class MLTopChannel(BaseModel):
+    channel: str
+    shap_value: float
+    contribution: str
+    importance: float
 
 
-class MLAnomaly(BaseModel):
-    score: Optional[float] = Field(default=None, ge=0.0)
-    genuine_threshold: Optional[float] = None
-    counterfeit_threshold: Optional[float] = None
-    status: Optional[Literal["GENUINE", "COUNTERFEIT", "SUSPICIOUS"]] = None
-    distance_from_genuine: Optional[float] = None
-    distance_from_counterfeit: Optional[float] = None
-    explanation: Optional[str] = None
+class MLClassificationExplanation(BaseModel):
+    method: Optional[str] = None
+    explains: Optional[str] = None
+    predicted_medicine: Optional[str] = None
+    status: Optional[str] = None
+    reason: Optional[str] = None
+    top_channels: List[MLTopChannel] = Field(default_factory=list)
 
 
-class MLMeasurement(BaseModel):
-    stability_cv: Optional[float] = Field(default=None, ge=0.0)
-    stability_status: Optional[Literal["STABLE", "UNSTABLE"]] = None
-
-
-class MLFeature(BaseModel):
-    feature: str
-    value: float
-    absolute_value: Optional[float] = None
+class MLAnomalyExplanation(BaseModel):
+    method: Optional[str] = None
+    explains: Optional[str] = None
+    status: Optional[str] = None
 
 
 class MLExplainability(BaseModel):
-    classification: Optional[MLClassification] = None
-    anomaly: Optional[MLAnomaly] = None
-    measurement: Optional[MLMeasurement] = None
-    top_engineered_features: List[MLFeature] = []
+    summary: Optional[str] = None
+    narrative: List[str] = Field(default_factory=list)
+    classification: Optional[MLClassificationExplanation] = None
+    anomaly: Optional[MLAnomalyExplanation] = None
 
+
+# ============================================================
+# SCAN DATA
+# ============================================================
 
 class MLScanData(BaseModel):
     n_readings: Optional[int] = Field(default=None, ge=1)
-    aggregated_reading: Dict[str, float] = {}
-    channel_std: Dict[str, float] = {}
+    aggregated_reading: Dict[str, float] = Field(default_factory=dict)
+    channel_std: Dict[str, float] = Field(default_factory=dict)
     stability_cv: Optional[float] = Field(default=None, ge=0.0)
 
 
+# ============================================================
+# SCAN ANALYSIS REQUEST
+# ============================================================
+
 class ScanAnalysisRequest(BaseModel):
-    readings: List[Dict[str, float]]
+    """
+    The frontend sends one channel-wise median reading.
+
+    Example:
+    {
+        "reading": {
+            "F2_425": 120.0,
+            "FZ_450": 150.0
+        },
+        "n_readings": 100
+    }
+    """
+
+    reading: Dict[str, float]
+    n_readings: int = Field(default=100, ge=1)
+
+
+# ============================================================
+# SCAN SCHEMAS
+# ============================================================
 
 class ScanBase(BaseModel):
     scan_id: Optional[int] = None
     batch_id: Optional[str] = None
     medicine_name: Optional[str] = None
+
     channel_1: Optional[float] = None
     channel_2: Optional[float] = None
     channel_3: Optional[float] = None
@@ -81,19 +117,38 @@ class ScanBase(BaseModel):
     channel_12: Optional[float] = None
     channel_13: Optional[float] = None
     channel_14: Optional[float] = None
-    classification: Optional[Literal["Genuine", "Counterfeit", "Suspicious"]] = None
-    confidence_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+    classification: Optional[str] = None
+    confidence_score: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+    )
     anomaly_score: Optional[float] = Field(default=None, ge=0.0)
+
 
 class ScanCreate(ScanBase):
     medicine: Optional[str] = None
-    classification_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    classification_status: Optional[Literal["HIGH", "MEDIUM", "LOW"]] = None
-    anomaly_status: Optional[Literal["GENUINE", "COUNTERFEIT", "SUSPICIOUS"]] = None
-    final_status: Optional[Literal["GENUINE", "COUNTERFEIT", "SUSPICIOUS"]] = None
+
+    classification_confidence: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+    )
+
+    # Keep these as strings because the ML model returns
+    # values such as HIGH_CONFIDENCE and EXTREME_ANOMALY.
+    classification_status: Optional[str] = None
+    anomaly_status: Optional[str] = None
+    final_status: Optional[str] = None
+
     explainability: Optional[MLExplainability] = None
     scan_data: Optional[MLScanData] = None
-    classification_probabilities: Dict[str, float] = {}
+
+    classification_probabilities: Dict[str, float] = Field(
+        default_factory=dict
+    )
+
 
 class ScanResponse(ScanBase):
     id: int
@@ -101,12 +156,15 @@ class ScanResponse(ScanBase):
     device_id: str
     timestamp: datetime
     sync_status: str
+
     medicine: Optional[str] = None
     classification_confidence: Optional[float] = None
     classification_status: Optional[str] = None
     anomaly_status: Optional[str] = None
     final_status: Optional[str] = None
+
     number_of_readings: Optional[int] = None
     stability_cv: Optional[float] = None
     ml_result: Optional[dict] = None
+
     model_config = ConfigDict(from_attributes=True)

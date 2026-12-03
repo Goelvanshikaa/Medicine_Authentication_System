@@ -1,38 +1,44 @@
-import os
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
+from pathlib import Path
 from scipy.stats import f_oneway
 from sklearn.feature_selection import mutual_info_classif
-
 
 try:
     from .config import (
         DATASET_PATH,
         CHANNELS,
         TARGET,
-        GROUP
+        GROUP,
     )
 
     from .data_loader import load_data
 
-    from .preprocessing import AS7262Preprocessor
+    from .preprocessing import (
+        AS7343Preprocessor,
+        SPECTRAL_CHANNELS,
+        WAVELENGTHS,
+    )
 
-except ImportError:  # pragma: no cover
+except ImportError:
 
     from config import (
         DATASET_PATH,
         CHANNELS,
         TARGET,
-        GROUP
+        GROUP,
     )
 
     from data_loader import load_data
 
-    from preprocessing import AS7262Preprocessor
+    from preprocessing import (
+        AS7343Preprocessor,
+        SPECTRAL_CHANNELS,
+        WAVELENGTHS,
+    )
 
 
 # ============================================================
@@ -41,10 +47,6 @@ except ImportError:  # pragma: no cover
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Dataset path comes directly from config.py
-DATA_PATH = DATASET_PATH
-
-# EDA output directory
 OUTPUT_DIR = BASE_DIR / "eda_results"
 
 OUTPUT_DIR.mkdir(
@@ -54,58 +56,68 @@ OUTPUT_DIR.mkdir(
 
 
 # ============================================================
-# BASIC DATASET INFORMATION
+# BASIC DATASET SUMMARY
 # ============================================================
 
 def dataset_summary(df):
 
     print("\n" + "=" * 60)
-    print("DATASET SUMMARY")
+    print("AS7343 DATASET SUMMARY")
     print("=" * 60)
 
-    print(
-        f"Dataset path: {DATA_PATH}"
-    )
+    print("Dataset path:", DATASET_PATH)
+
+    print("Rows:", len(df))
+
+    print("Columns:", len(df.columns))
+
+    print("Unique physical samples:", df[GROUP].nunique())
+
+    print("Medicine classes:", df[TARGET].nunique())
+
+    print("\nMedicine distribution by physical sample:")
+
+    sample_table = df[
+        [GROUP, TARGET]
+    ].drop_duplicates()
 
     print(
-        f"Number of rows: {len(df)}"
+        sample_table[TARGET].value_counts()
     )
 
-    print(
-        f"Number of columns: {len(df.columns)}"
-    )
-
-    print("\nColumns:")
-
-    print(
-        df.columns.tolist()
-    )
-
-    print("\nMedicines:")
+    print("\nMedicine distribution by measurement:")
 
     print(
         df[TARGET].value_counts()
     )
 
-    print("\nUnique samples:")
+    print("\nMeasurements per physical sample:")
 
     print(
-        df[GROUP].nunique()
+        df.groupby(GROUP).size().value_counts()
     )
 
-    print("\nMissing values:")
+    print("\nMissing channel values:")
 
     print(
         df[CHANNELS].isna().sum()
     )
 
-    print("\nBasic statistics:")
+    print("\nChannel statistics:")
 
     print(
-        df[CHANNELS]
-        .describe()
-        .round(4)
+        df[CHANNELS].describe().round(3)
     )
+
+    print("\nConstant channels:")
+
+    constant_channels = [
+        channel
+        for channel in CHANNELS
+        if df[channel].nunique() <= 1
+    ]
+
+    print(constant_channels)
 
 
 # ============================================================
@@ -114,127 +126,88 @@ def dataset_summary(df):
 
 def plot_channel_distributions(df):
 
-    for feature in CHANNELS:
+    for channel in CHANNELS:
 
-        plt.figure(
-            figsize=(8, 5)
-        )
+        plt.figure(figsize=(8, 5))
 
-        for medicine in sorted(
-            df[TARGET]
-            .dropna()
-            .unique()
-        ):
+        for medicine in sorted(df[TARGET].unique()):
 
             values = df.loc[
                 df[TARGET] == medicine,
-                feature
+                channel
             ]
 
             plt.hist(
                 values,
+                bins=20,
                 alpha=0.5,
-                label=medicine,
-                bins=15
+                label=medicine
             )
 
-        plt.xlabel(feature)
+        plt.xlabel(channel)
 
-        plt.ylabel(
-            "Frequency"
-        )
+        plt.ylabel("Frequency")
 
         plt.title(
-            f"Distribution of {feature}"
+            f"AS7343 Distribution: {channel}"
         )
 
         plt.legend()
 
         plt.tight_layout()
 
-        path = (
-            OUTPUT_DIR
-            / f"{feature}_distribution.png"
+        plt.savefig(
+            OUTPUT_DIR / f"{channel}_distribution.png"
         )
-
-        plt.savefig(path)
 
         plt.close()
 
 
 # ============================================================
-# MEAN SPECTRAL PROFILE
+# MEAN SPECTRAL PROFILES
 # ============================================================
 
 def plot_mean_spectral_profiles(df):
 
-    wavelengths = np.array([
-        450,
-        500,
-        550,
-        570,
-        600,
-        650
-    ])
-
-    plt.figure(
-        figsize=(9, 6)
+    # First calculate mean spectrum for each physical sample.
+    sample_means = (
+        df.groupby([GROUP, TARGET])[SPECTRAL_CHANNELS]
+        .mean()
+        .reset_index()
     )
 
-    for medicine in sorted(
-        df[TARGET]
-        .dropna()
-        .unique()
-    ):
+    plt.figure(figsize=(10, 6))
 
-        subset = df[
-            df[TARGET] == medicine
+    for medicine in sorted(df[TARGET].unique()):
+
+        subset = sample_means[
+            sample_means[TARGET] == medicine
         ]
 
-        means = [
-            subset[
-                f"ch{wavelength}"
-            ].mean()
+        means = subset[SPECTRAL_CHANNELS].mean().values
 
-            for wavelength in wavelengths
-        ]
-
-        stds = [
-            subset[
-                f"ch{wavelength}"
-            ].std()
-
-            for wavelength in wavelengths
-        ]
-
-        means = np.array(means)
-
-        stds = np.array(stds)
+        stds = subset[SPECTRAL_CHANNELS].std().fillna(0).values
 
         plt.plot(
-            wavelengths,
+            WAVELENGTHS,
             means,
             marker="o",
             label=medicine
         )
 
         plt.fill_between(
-            wavelengths,
+            WAVELENGTHS,
             means - stds,
             means + stds,
             alpha=0.15
         )
 
-    plt.xlabel(
-        "Wavelength (nm)"
-    )
+    plt.xlabel("Wavelength (nm)")
 
-    plt.ylabel(
-        "Spectral response"
-    )
+    plt.ylabel("Mean sensor response")
 
     plt.title(
-        "Mean AS7262 Spectral Profiles"
+        "AS7343 Mean Spectral Profiles by Medicine"
     )
 
     plt.legend()
@@ -243,12 +216,9 @@ def plot_mean_spectral_profiles(df):
 
     plt.tight_layout()
 
-    path = (
-        OUTPUT_DIR
-        / "mean_spectral_profiles.png"
+    plt.savefig(
+        OUTPUT_DIR / "mean_spectral_profiles.png"
     )
-
-    plt.savefig(path)
 
     plt.close()
 
@@ -259,84 +229,58 @@ def plot_mean_spectral_profiles(df):
 
 def plot_normalized_profiles(df):
 
-    wavelengths = np.array([
-        450,
-        500,
-        550,
-        570,
-        600,
-        650
-    ])
+    X = df[SPECTRAL_CHANNELS].to_numpy(dtype=float)
 
-    X = df[
-        CHANNELS
-    ].values
+    totals = X.sum(axis=1)
 
-    totals = X.sum(
-        axis=1
-    )
+    if np.any(totals <= 0):
+        raise ValueError(
+            "Cannot normalize spectra with non-positive totals."
+        )
 
-    totals[
-        totals == 0
-    ] = 1
-
-    normalized = (
-        X / totals[:, None]
-    )
+    normalized = X / totals[:, None]
 
     normalized_df = pd.DataFrame(
         normalized,
-        columns=CHANNELS,
+        columns=SPECTRAL_CHANNELS,
         index=df.index
     )
 
-    normalized_df[
-        TARGET
-    ] = df[
-        TARGET
-    ].values
+    normalized_df[GROUP] = df[GROUP].values
 
-    plt.figure(
-        figsize=(9, 6)
+    normalized_df[TARGET] = df[TARGET].values
+
+    # Average normalized measurements per physical sample.
+    sample_means = (
+        normalized_df
+        .groupby([GROUP, TARGET])[SPECTRAL_CHANNELS]
+        .mean()
+        .reset_index()
     )
 
-    for medicine in sorted(
-        normalized_df[
-            TARGET
-        ].unique()
-    ):
+    plt.figure(figsize=(10, 6))
 
-        subset = normalized_df[
-            normalized_df[
-                TARGET
-            ] == medicine
+    for medicine in sorted(df[TARGET].unique()):
+
+        subset = sample_means[
+            sample_means[TARGET] == medicine
         ]
 
-        means = [
-            subset[
-                f"ch{w}"
-            ].mean()
-
-            for w in wavelengths
-        ]
+        means = subset[SPECTRAL_CHANNELS].mean().values
 
         plt.plot(
-            wavelengths,
+            WAVELENGTHS,
             means,
             marker="o",
             label=medicine
         )
 
-    plt.xlabel(
-        "Wavelength (nm)"
-    )
+    plt.xlabel("Wavelength (nm)")
 
-    plt.ylabel(
-        "Normalized spectral response"
-    )
+    plt.ylabel("Normalized spectral response")
 
     plt.title(
-        "Normalized AS7262 Spectral Profiles"
+        "Normalized AS7343 Spectral Profiles"
     )
 
     plt.legend()
@@ -345,45 +289,34 @@ def plot_normalized_profiles(df):
 
     plt.tight_layout()
 
-    path = (
-        OUTPUT_DIR
-        / "normalized_spectral_profiles.png"
+    plt.savefig(
+        OUTPUT_DIR / "normalized_spectral_profiles.png"
     )
-
-    plt.savefig(path)
 
     plt.close()
 
 
 # ============================================================
-# CORRELATION MATRIX
+# CHANNEL CORRELATION
 # ============================================================
 
 def calculate_correlation(df):
 
-    correlation = df[
-        CHANNELS
-    ].corr()
-
-    print(
-        "\n" + "=" * 60
+    # Use physical-sample means to avoid treating repeated
+    # measurements as independent samples.
+    sample_data = (
+        df.groupby(GROUP)[CHANNELS]
+        .mean()
     )
 
-    print(
-        "CHANNEL CORRELATION"
-    )
+    correlation = sample_data.corr()
 
-    print(
-        "=" * 60
-    )
+    print("\nChannel correlation:")
 
-    print(
-        correlation.round(3)
-    )
+    print(correlation.round(3))
 
     correlation.to_csv(
-        OUTPUT_DIR
-        / "channel_correlation.csv"
+        OUTPUT_DIR / "channel_correlation.csv"
     )
 
     return correlation
@@ -391,44 +324,35 @@ def calculate_correlation(df):
 
 def plot_correlation(correlation):
 
-    plt.figure(
-        figsize=(8, 7)
-    )
+    plt.figure(figsize=(10, 8))
 
     plt.imshow(
         correlation,
-        interpolation="nearest"
+        interpolation="nearest",
+        aspect="auto"
     )
 
     plt.colorbar()
 
     plt.xticks(
-        range(
-            len(correlation.columns)
-        ),
+        range(len(correlation.columns)),
         correlation.columns,
-        rotation=45
+        rotation=45,
+        ha="right"
     )
 
     plt.yticks(
-        range(
-            len(correlation.columns)
-        ),
+        range(len(correlation.columns)),
         correlation.columns
     )
 
-    plt.title(
-        "AS7262 Channel Correlation"
-    )
+    plt.title("AS7343 Channel Correlation")
 
     plt.tight_layout()
 
-    path = (
-        OUTPUT_DIR
-        / "channel_correlation.png"
+    plt.savefig(
+        OUTPUT_DIR / "channel_correlation.png"
     )
-
-    plt.savefig(path)
 
     plt.close()
 
@@ -439,11 +363,11 @@ def plot_correlation(correlation):
 
 def create_engineered_features(df):
 
-    X = df[
-        CHANNELS
-    ]
+    X = df[CHANNELS]
 
-    preprocessor = AS7262Preprocessor(
+    # No scaling is applied during EDA.
+    preprocessor = AS7343Preprocessor(
+        use_raw=True,
         use_normalized=True,
         use_ratios=True,
         use_differences=True,
@@ -451,14 +375,9 @@ def create_engineered_features(df):
         use_standard_scaling=False
     )
 
-    engineered = (
-        preprocessor.fit_transform(X)
-    )
+    engineered = preprocessor.fit_transform(X)
 
-    feature_names = (
-        preprocessor
-        .get_feature_names_out()
-    )
+    feature_names = preprocessor.get_feature_names_out()
 
     engineered_df = pd.DataFrame(
         engineered,
@@ -466,51 +385,45 @@ def create_engineered_features(df):
         index=df.index
     )
 
-    engineered_df[
-        TARGET
-    ] = df[
-        TARGET
-    ].values
+    engineered_df[GROUP] = df[GROUP].values
 
-    return (
-        engineered_df,
-        preprocessor
+    engineered_df[TARGET] = df[TARGET].values
+
+    return engineered_df, preprocessor
+
+
+# ============================================================
+# SAMPLE-LEVEL FEATURE DATA
+# ============================================================
+
+def get_sample_level_features(engineered_df):
+
+    feature_names = [
+        column
+        for column in engineered_df.columns
+        if column not in [GROUP, TARGET]
+    ]
+
+    # One feature row per physical sample.
+    sample_features = (
+        engineered_df
+        .groupby([GROUP, TARGET])[feature_names]
+        .mean()
+        .reset_index()
     )
+
+    return sample_features, feature_names
 
 
 # ============================================================
 # FEATURE STATISTICS
 # ============================================================
 
-def calculate_feature_statistics(
-    engineered_df
-):
-
-    print(
-        "\n" + "=" * 60
-    )
-
-    print(
-        "FEATURE SEPARATION ANALYSIS"
-    )
-
-    print(
-        "=" * 60
-    )
-
-    feature_names = [
-        column
-        for column in engineered_df.columns
-        if column != TARGET
-    ]
-
-    medicines = (
-        engineered_df[
-            TARGET
-        ].unique()
-    )
+def calculate_feature_statistics(sample_features, feature_names):
 
     results = []
+
+    medicines = sample_features[TARGET].unique()
 
     for feature in feature_names:
 
@@ -518,74 +431,49 @@ def calculate_feature_statistics(
 
         for medicine in medicines:
 
-            values = engineered_df.loc[
-                engineered_df[
-                    TARGET
-                ] == medicine,
+            values = sample_features.loc[
+                sample_features[TARGET] == medicine,
                 feature
             ].dropna()
 
             groups.append(values)
 
-        # ----------------------------------------------------
-        # ANOVA
-        # ----------------------------------------------------
-
-        if len(groups) >= 2:
+        if len(groups) >= 2 and all(len(g) >= 2 for g in groups):
 
             try:
-
-                statistic, p_value = (
-                    f_oneway(*groups)
-                )
+                statistic, p_value = f_oneway(*groups)
 
             except Exception:
-
                 statistic = np.nan
                 p_value = np.nan
 
         else:
-
             statistic = np.nan
             p_value = np.nan
-
-        # ----------------------------------------------------
-        # Variance
-        # ----------------------------------------------------
-
-        variance = (
-            engineered_df[
-                feature
-            ].var()
-        )
 
         results.append({
             "feature": feature,
             "anova_f": statistic,
             "anova_p": p_value,
-            "variance": variance
+            "variance": sample_features[feature].var()
         })
 
-    results_df = pd.DataFrame(
-        results
-    )
+    results_df = pd.DataFrame(results)
 
     results_df = results_df.sort_values(
-        by="anova_p",
-        ascending=True
+        "anova_p",
+        ascending=True,
+        na_position="last"
     )
 
     results_df.to_csv(
-        OUTPUT_DIR
-        / "feature_statistics.csv",
+        OUTPUT_DIR / "feature_statistics.csv",
         index=False
     )
 
-    print(
-        results_df.to_string(
-            index=False
-        )
-    )
+    print("\nFeature statistics:")
+
+    print(results_df.to_string(index=False))
 
     return results_df
 
@@ -594,54 +482,24 @@ def calculate_feature_statistics(
 # MUTUAL INFORMATION
 # ============================================================
 
-def calculate_mutual_information(
-    engineered_df
-):
+def calculate_mutual_information(sample_features, feature_names):
 
-    print(
-        "\n" + "=" * 60
-    )
+    X = sample_features[feature_names].copy()
 
-    print(
-        "MUTUAL INFORMATION"
-    )
-
-    print(
-        "=" * 60
-    )
-
-    feature_names = [
-        column
-        for column in engineered_df.columns
-        if column != TARGET
-    ]
-
-    X = engineered_df[
-        feature_names
-    ]
-
-    y = engineered_df[
-        TARGET
-    ]
-
-    # Convert medicine names into integer labels
-    y_encoded = pd.factorize(y)[0]
-
-    # Replace invalid values
+    y = pd.factorize(sample_features[TARGET])[0]
 
     X = X.replace(
         [np.inf, -np.inf],
         np.nan
     )
 
-    X = X.fillna(
-        X.median()
-    )
+    X = X.fillna(X.median())
 
     scores = mutual_info_classif(
         X,
-        y_encoded,
-        random_state=42
+        y,
+        random_state=42,
+        n_neighbors=3
     )
 
     results = pd.DataFrame({
@@ -650,21 +508,18 @@ def calculate_mutual_information(
     })
 
     results = results.sort_values(
-        by="mutual_information",
+        "mutual_information",
         ascending=False
     )
 
     results.to_csv(
-        OUTPUT_DIR
-        / "mutual_information.csv",
+        OUTPUT_DIR / "mutual_information.csv",
         index=False
     )
 
-    print(
-        results.to_string(
-            index=False
-        )
-    )
+    print("\nMutual information:")
+
+    print(results.to_string(index=False))
 
     return results
 
@@ -673,30 +528,21 @@ def calculate_mutual_information(
 # ENGINEERED FEATURE CORRELATION
 # ============================================================
 
-def calculate_feature_correlation(
-    engineered_df
-):
+def calculate_feature_correlation(sample_features, feature_names):
 
-    feature_names = [
-        column
-        for column in engineered_df.columns
-        if column != TARGET
-    ]
-
-    correlation = engineered_df[
+    correlation = sample_features[
         feature_names
     ].corr()
 
     correlation.to_csv(
-        OUTPUT_DIR
-        / "engineered_feature_correlation.csv"
+        OUTPUT_DIR / "engineered_feature_correlation.csv"
     )
 
     return correlation
 
 
 # ============================================================
-# FEATURE SELECTION RECOMMENDATION
+# FEATURE RANKING
 # ============================================================
 
 def generate_feature_recommendation(
@@ -710,34 +556,22 @@ def generate_feature_recommendation(
         on="feature"
     )
 
-    # --------------------------------------------------------
-    # Rank features
-    # --------------------------------------------------------
-
-    merged[
-        "anova_rank"
-    ] = merged[
+    merged["anova_rank"] = merged[
         "anova_p"
     ].rank(
-        ascending=True
+        ascending=True,
+        na_option="bottom"
     )
 
-    merged[
-        "mi_rank"
-    ] = merged[
+    merged["mi_rank"] = merged[
         "mutual_information"
     ].rank(
         ascending=False
     )
 
-    # Lower combined rank = better
-
-    merged[
-        "combined_rank"
-    ] = (
+    merged["combined_rank"] = (
         merged["anova_rank"]
-        +
-        merged["mi_rank"]
+        + merged["mi_rank"]
     )
 
     merged = merged.sort_values(
@@ -745,22 +579,11 @@ def generate_feature_recommendation(
     )
 
     merged.to_csv(
-        OUTPUT_DIR
-        / "feature_ranking.csv",
+        OUTPUT_DIR / "feature_ranking.csv",
         index=False
     )
 
-    print(
-        "\n" + "=" * 60
-    )
-
-    print(
-        "FEATURE RANKING"
-    )
-
-    print(
-        "=" * 60
-    )
+    print("\nFeature ranking:")
 
     print(
         merged[
@@ -770,9 +593,7 @@ def generate_feature_recommendation(
                 "mutual_information",
                 "combined_rank"
             ]
-        ].to_string(
-            index=False
-        )
+        ].to_string(index=False)
     )
 
     return merged
@@ -784,139 +605,75 @@ def generate_feature_recommendation(
 
 def run_eda():
 
-    print(
-        "\nStarting AS7262 EDA..."
-    )
+    print("\nStarting AS7343 EDA...")
+
+    df = load_data(DATASET_PATH)
+
+    # 1. Dataset summary
+    dataset_summary(df)
+
+    # 2. Raw channel distributions
+    plot_channel_distributions(df)
+
+    # 3. Spectral profiles
+    plot_mean_spectral_profiles(df)
+
+    # 4. Normalized profiles
+    plot_normalized_profiles(df)
+
+    # 5. Channel correlation
+    correlation = calculate_correlation(df)
+
+    plot_correlation(correlation)
+
+    # 6. Engineer features for individual measurements
+    engineered_df, _ = create_engineered_features(df)
+
+    print("\nNumber of engineered features:")
 
     print(
-        f"\nUsing dataset:"
-        f"\n{DATA_PATH}"
+        len([
+            c for c in engineered_df.columns
+            if c not in [GROUP, TARGET]
+        ])
     )
 
-    # --------------------------------------------------------
-    # Load dataset from config.py DATASET_PATH
-    # --------------------------------------------------------
-
-    df = load_data(
-        DATA_PATH
+    # 7. Convert to sample-level summaries for feature analysis
+    sample_features, feature_names = (
+        get_sample_level_features(engineered_df)
     )
 
-    # --------------------------------------------------------
-    # Basic summary
-    # --------------------------------------------------------
+    print("\nIndependent physical samples used for feature analysis:")
 
-    dataset_summary(
-        df
+    print(len(sample_features))
+
+    # 8. Feature statistics
+    statistics = calculate_feature_statistics(
+        sample_features,
+        feature_names
     )
 
-    # --------------------------------------------------------
-    # Raw channel distributions
-    # --------------------------------------------------------
-
-    plot_channel_distributions(
-        df
+    # 9. Mutual information
+    mutual_information = calculate_mutual_information(
+        sample_features,
+        feature_names
     )
 
-    # --------------------------------------------------------
-    # Mean spectral profiles
-    # --------------------------------------------------------
-
-    plot_mean_spectral_profiles(
-        df
-    )
-
-    # --------------------------------------------------------
-    # Normalized profiles
-    # --------------------------------------------------------
-
-    plot_normalized_profiles(
-        df
-    )
-
-    # --------------------------------------------------------
-    # Raw channel correlation
-    # --------------------------------------------------------
-
-    correlation = (
-        calculate_correlation(
-            df
-        )
-    )
-
-    plot_correlation(
-        correlation
-    )
-
-    # --------------------------------------------------------
-    # Engineered features
-    # --------------------------------------------------------
-
-    (
-        engineered_df,
-        _
-    ) = create_engineered_features(
-        df
-    )
-
-    print(
-        "\nEngineered features:"
-    )
-
-    print(
-        list(
-            engineered_df.columns[
-                :-1
-            ]
-        )
-    )
-
-    # --------------------------------------------------------
-    # Feature statistics
-    # --------------------------------------------------------
-
-    statistics = (
-        calculate_feature_statistics(
-            engineered_df
-        )
-    )
-
-    # --------------------------------------------------------
-    # Mutual information
-    # --------------------------------------------------------
-
-    mutual_information = (
-        calculate_mutual_information(
-            engineered_df
-        )
-    )
-
-    # --------------------------------------------------------
-    # Engineered feature correlation
-    # --------------------------------------------------------
-
+    # 10. Feature correlation
     calculate_feature_correlation(
-        engineered_df
+        sample_features,
+        feature_names
     )
 
-    # --------------------------------------------------------
-    # Feature ranking
-    # --------------------------------------------------------
-
-    ranking = (
-        generate_feature_recommendation(
-            statistics,
-            mutual_information
-        )
+    # 11. Feature ranking
+    ranking = generate_feature_recommendation(
+        statistics,
+        mutual_information
     )
 
-    print(
-        "\nEDA completed."
-    )
+    print("\nEDA completed.")
 
-    print(
-        f"\nResults saved in:"
-        f"\n{OUTPUT_DIR}"
-    )
+    print("Results saved to:", OUTPUT_DIR)
 
     return (
         df,

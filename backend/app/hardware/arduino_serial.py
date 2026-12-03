@@ -10,6 +10,27 @@ MEASUREMENT_FIELDS = ("temperature", *CHANNELS)
 EXPECTED_READINGS = 10
 
 
+def _resolve_port(port: str) -> str:
+    if port.strip().lower() != "auto":
+        return port
+
+    try:
+        from serial.tools import list_ports
+        candidates = list(list_ports.comports())
+    except ImportError as error:
+        raise ArduinoSerialError("pyserial is not installed.") from error
+
+    arduino_ports = [
+        candidate.device
+        for candidate in candidates
+        if "arduino" in (candidate.description or "").lower()
+        or "2341" in (candidate.hwid or "").lower()
+    ]
+    if not arduino_ports:
+        raise ArduinoSerialError("No Arduino serial port detected. Reconnect the Arduino and try again.")
+    return arduino_ports[0]
+
+
 class ArduinoScanError(RuntimeError):
     """Base error for an invalid or incomplete Arduino scan."""
 
@@ -62,7 +83,8 @@ def read_hardware_scan(
 
     connection = None
     try:
-        connection = serial_module.Serial(port=port, baudrate=baud_rate, timeout=0.25)
+        resolved_port = _resolve_port(port)
+        connection = serial_module.Serial(port=resolved_port, baudrate=baud_rate, timeout=0.25)
         connection.reset_input_buffer()
         connection.write(b"SCAN\n")
         connection.flush()

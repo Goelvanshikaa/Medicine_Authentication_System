@@ -1,188 +1,345 @@
-from fastapi import APIRouter, Depends, HTTPException
+
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
-from threading import Lock
+
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from typing import List
-from datetime import datetime, timezone
+
 from app.database.session import get_db
 from app.database.models import Scan
-from app.schemas.schemas import ScanAnalysisRequest, ScanCreate, ScanResponse
-from app.core.config import settings
-from app.hardware.arduino_serial import (
-    ArduinoScanError,
-    ArduinoSerialError,
-    ArduinoTimeoutError,
-    MalformedReadingError,
-    read_hardware_scan,
+from app.schemas.schemas import (
+    ScanAnalysisRequest,
+    ScanCreate,
+    ScanResponse,
 )
+from app.core.config import settings
+
 
 router = APIRouter()
-hardware_scan_lock = Lock()
-
-SPECTRAL_CHANNELS = [
-    "F1", "F2", "FZ", "F3", "F4", "FY", "F5",
-    "FXL", "F6", "F7", "F8", "NIR", "VIS", "Clear",
-]
 
 
-def run_ml_inference(readings):
-    ml_root = Path(__file__).resolve().parents[3] / "ml"
-    if str(ml_root) not in sys.path:
-        sys.path.insert(0, str(ml_root))
+# ============================================================
+# AS7343 CHANNEL TO DATABASE COLUMN MAPPING
+# ============================================================
+
+AS7343_DATABASE_MAPPING = {
+    "F2_425": "channel_1",
+    "FZ_450": "channel_2",
+    "F3_475": "channel_3",
+    "F4_515": "channel_4",
+    "F5_550": "channel_5",
+    "FY_555": "channel_6",
+    "FXL_600": "channel_7",
+    "F6_640": "channel_8",
+    "F7_690": "channel_9",
+    "NIR_855": "channel_10",
+    "VIS": "channel_11",
+}
+
+
+# ============================================================
+# ML INFERENCE
+# ============================================================
+
+def run_ml_inference(reading):
+    """
+    Import and run inference using one aggregated AS7343 reading.
+    """
+
+    project_root = Path(__file__).resolve().parents[3]
+    ml_src = project_root / "ml" / "src"
+
+    if not ml_src.exists():
+        raise FileNotFoundError(
+            f"ML source directory not found: {ml_src}"
+        )
+
+    if str(ml_src) not in sys.path:
+        sys.path.insert(0, str(ml_src))
 
     from ml_inference import authenticate_scan
 
-    return authenticate_scan(readings)
+    return authenticate_scan(reading)
 
-def trigger_sync():
-    """Placeholder to signal the background sync worker.
-    In a threaded approach, this could set an Event flag. 
-    For now, we'll implement the persistent sync loop to poll or wait.
+
+# ============================================================
+# SAVE SCAN TO LOCAL DATABASE
+# ============================================================
+
+def create_scan(scan: ScanCreate, db: Session):
     """
-    pass
+    Save the scan and the complete ML result.
 
-@router.post("/", response_model=ScanResponse, status_code=201)
-def create_scan(scan: ScanCreate, db: Session = Depends(get_db)):
-    raw_payload = scan.model_dump(mode="json", exclude_none=True)
-    payload = {
-        key: value
-        for key, value in raw_payload.items()
-        if key not in {
-            "medicine", "classification_confidence", "classification_status",
-            "anomaly_status", "final_status", "explainability", "scan_data",
-            "classification_probabilities",
-        }
-    }
+    The full ML response is stored in the existing ml_result
+    JSON column. No new database column is required.
+    """
+
+    raw_payload = scan.model_dump(
+        mode="json",
+        exclude_none=True,
+    )
 
     scan_data = raw_payload.get("scan_data", {})
     aggregated = scan_data.get("aggregated_reading", {})
-    normalized_aggregated = {
-        channel.casefold(): value
-        for channel, value in aggregated.items()
+
+    # Only fields that actually exist on the Scan SQLAlchemy model.
+    payload = {}
+
+    allowed_base_fields = {
+        "scan_id",
+        "batch_id",
+        "medicine_name",
+        "channel_1",
+        "channel_2",
+        "channel_3",
+        "channel_4",
+        "channel_5",
+        "channel_6",
+        "channel_7",
+        "channel_8",
+        "channel_9",
+        "channel_10",
+        "channel_11",
+        "channel_12",
+        "channel_13",
+        "channel_14",
+        "classification",
+        "confidence_score",
+        "anomaly_score",
     }
-    channel_values = [
-        normalized_aggregated.get(channel.casefold())
-        for channel in SPECTRAL_CHANNELS
-    ]
-    if not any(channel.casefold() in normalized_aggregated for channel in SPECTRAL_CHANNELS):
-        channel_values = [
-            normalized_aggregated.get(channel)
-            for channel in ("ch450", "ch500", "ch550", "ch570", "ch600", "ch650")
-        ]
-    ml_mapping = {
-        "medicine_name": raw_payload.get("medicine"),
-        "confidence_score": raw_payload.get("classification_confidence"),
-        "classification": (raw_payload.get("final_status") or "").title() or None,
-        **{
-            f"channel_{index}": value
-            for index, value in enumerate(channel_values, start=1)
-        },
-        "classification_status": raw_payload.get("classification_status"),
-        "anomaly_status": raw_payload.get("anomaly_status"),
-        "final_status": raw_payload.get("final_status"),
-        "number_of_readings": scan_data.get("n_readings"),
-        "stability_cv": scan_data.get("stability_cv"),
-        "ml_result": raw_payload,
-    }
-    for key, value in ml_mapping.items():
+
+    for key in allowed_base_fields:
+        if raw_payload.get(key) is not None:
+            payload[key] = raw_payload[key]
+
+    # Map AS7343 spectral channels to existing DB columns.
+    for sensor_channel, database_column in AS7343_DATABASE_MAPPING.items():
+        value = aggregated.get(sensor_channel)
+
         if value is not None:
-            payload.setdefault(key, value)
+            payload[database_column] = float(value)
 
-    requested_scan_id = payload.get("scan_id")
+    # Map the medicine name.
+    payload["medicine_name"] = raw_payload.get("medicine")
 
-    # Create the local record
+    # Save confidence in the existing confidence_score column.
+    payload["confidence_score"] = raw_payload.get(
+        "classification_confidence"
+    )
+
+    # Keep the detailed ML statuses in their existing fields.
+    payload["classification_status"] = raw_payload.get(
+        "classification_status"
+    )
+
+    payload["anomaly_status"] = raw_payload.get(
+        "anomaly_status"
+    )
+
+    payload["final_status"] = raw_payload.get(
+        "final_status"
+    )
+
+    payload["anomaly_score"] = raw_payload.get(
+        "anomaly_score"
+    )
+
+    payload["number_of_readings"] = scan_data.get("n_readings")
+
+    payload["stability_cv"] = scan_data.get("stability_cv")
+
+    # The existing classification column uses a broad label.
+    final_status = raw_payload.get("final_status")
+
+    if final_status == "GENUINE":
+        payload["classification"] = "Genuine"
+    elif final_status == "COUNTERFEIT":
+        payload["classification"] = "Counterfeit"
+    elif final_status == "SUSPICIOUS":
+        payload["classification"] = "Suspicious"
+    else:
+        # Do not label an uncertain result as genuine/counterfeit.
+        payload["classification"] = None
+
+    # Store the complete response, including:
+    # - classification probabilities
+    # - SHAP summary
+    # - top contributing channels
+    # - anomaly explanation
+    # - aggregated scan data
+    payload["ml_result"] = raw_payload
+
     new_scan = Scan(
         **payload,
         device_id=settings.device_id,
         sync_status="pending",
-        timestamp=datetime.now(timezone.utc)
+        timestamp=datetime.now(timezone.utc),
     )
-    db.add(new_scan)
-    db.commit()
-    db.refresh(new_scan)
 
-    if requested_scan_id is not None:
-        new_scan.scan_id = requested_scan_id
-    elif new_scan.scan_id is None:
-        new_scan.scan_id = new_scan.id
-    db.commit()
-    db.refresh(new_scan)
+    try:
+        db.add(new_scan)
+        db.commit()
+        db.refresh(new_scan)
 
-    # Notify the sync worker to attempt sync (implementation will depend on worker design)
-    trigger_sync()
+        if new_scan.scan_id is None:
+            new_scan.scan_id = new_scan.id
+
+        db.commit()
+        db.refresh(new_scan)
+
+    except Exception:
+        db.rollback()
+        raise
 
     return new_scan
 
 
+# ============================================================
+# ANALYZE SCAN
+# ============================================================
+
 @router.post("/analyze", status_code=201)
-def analyze_scan(payload: ScanAnalysisRequest, db: Session = Depends(get_db)):
+def analyze_scan(
+    payload: ScanAnalysisRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Frontend request:
+
+    {
+        "reading": {
+            "F2_425": 120.0,
+            "FZ_450": 150.0,
+            ...
+        },
+        "n_readings": 100
+    }
+
+    The frontend has already aggregated the 100 measurements.
+    The ML module receives only the single aggregated reading.
+    """
+
     try:
-        ml_result = run_ml_inference(payload.readings)
+        ml_result = run_ml_inference(payload.reading)
+
     except (ImportError, ModuleNotFoundError) as error:
-        raise HTTPException(status_code=503, detail=f"ML dependencies are unavailable: {error}") from error
+        raise HTTPException(
+            status_code=503,
+            detail=f"ML dependencies are unavailable: {error}",
+        ) from error
+
     except FileNotFoundError as error:
-        raise HTTPException(status_code=503, detail=f"ML model files are unavailable: {error}") from error
+        raise HTTPException(
+            status_code=503,
+            detail=f"ML model or training files are unavailable: {error}",
+        ) from error
+
     except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(
+            status_code=422,
+            detail=str(error),
+        ) from error
+
     except Exception as error:
-        raise HTTPException(status_code=500, detail=f"ML inference failed: {error}") from error
+        raise HTTPException(
+            status_code=500,
+            detail=f"ML inference failed: {error}",
+        ) from error
 
-    scan = ScanCreate.model_validate(ml_result)
-    saved_scan = create_scan(scan, db)
-    return {"result": ml_result, "scan": saved_scan}
-
-
-@router.post("/hardware-scan", status_code=201)
-def hardware_scan(db: Session = Depends(get_db)):
-    if not hardware_scan_lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="A hardware scan is already in progress.")
+    # Add the scan acquisition information to the ML response.
+    # This is also persisted inside ml_result.
+    ml_result["scan_data"] = {
+        "n_readings": payload.n_readings,
+        "aggregated_reading": payload.reading,
+    }
 
     try:
-        try:
-            hardware_readings = read_hardware_scan(
-                port=settings.arduino_serial_port,
-                baud_rate=settings.arduino_baud_rate,
-                timeout=settings.arduino_timeout,
-            )
-        except (ArduinoSerialError, ArduinoTimeoutError) as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        except MalformedReadingError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        except ArduinoScanError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-
-        readings = [
-            {channel: reading[channel] for channel in (
-                "ch450", "ch500", "ch550", "ch570", "ch600", "ch650"
-            )}
-            for reading in hardware_readings
-        ]
-
-        try:
-            ml_result = run_ml_inference(readings)
-        except (ImportError, ModuleNotFoundError) as error:
-            raise HTTPException(status_code=503, detail=f"ML dependencies are unavailable: {error}") from error
-        except FileNotFoundError as error:
-            raise HTTPException(status_code=503, detail=f"ML model files are unavailable: {error}") from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        except Exception as error:
-            raise HTTPException(status_code=500, detail="ML inference failed.") from error
-
         scan = ScanCreate.model_validate(ml_result)
         saved_scan = create_scan(scan, db)
-        return {"result": ml_result, "scan": saved_scan}
-    finally:
-        hardware_scan_lock.release()
 
-@router.get("/", response_model=List[ScanResponse])
-def get_scans(skip: int = 0, limit: int = 50, db: Session = Depends(get_db)):
-    return db.query(Scan).order_by(Scan.timestamp.desc()).offset(skip).limit(limit).all()
+    except Exception as error:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Unable to save scan: {error}",
+        ) from error
+
+    return {
+        "result": ml_result,
+        "scan": saved_scan,
+    }
+
+
+# ============================================================
+# CREATE SCAN MANUALLY
+# ============================================================
+
+@router.post(
+    "/",
+    response_model=ScanResponse,
+    status_code=201,
+)
+def create_scan_record(
+    scan: ScanCreate,
+    db: Session = Depends(get_db),
+):
+    """
+    Optional endpoint for creating a scan record directly.
+    """
+
+    try:
+        saved_scan = create_scan(scan, db)
+        return saved_scan
+
+    except Exception as error:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Unable to save scan: {error}",
+        ) from error
+
+
+# ============================================================
+# GET RECENT SCANS
+# ============================================================
+
+@router.get("/", response_model=list[ScanResponse])
+def get_scans(
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Scan)
+        .order_by(Scan.timestamp.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+
+
+# ============================================================
+# GET ONE SCAN
+# ============================================================
 
 @router.get("/{scan_id}", response_model=ScanResponse)
-def get_scan(scan_id: int, db: Session = Depends(get_db)):
-    scan = db.query(Scan).filter(Scan.scan_id == scan_id).first()
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found")
+def get_scan(
+    scan_id: int,
+    db: Session = Depends(get_db),
+):
+    scan = (
+        db.query(Scan)
+        .filter(Scan.scan_id == scan_id)
+        .first()
+    )
+
+    if scan is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Scan not found.",
+        )
+
     return scan
