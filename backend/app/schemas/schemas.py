@@ -73,6 +73,14 @@ class ScanBase(BaseModel):
     channel_4: Optional[float] = None
     channel_5: Optional[float] = None
     channel_6: Optional[float] = None
+    channel_7: Optional[float] = None
+    channel_8: Optional[float] = None
+    channel_9: Optional[float] = None
+    channel_10: Optional[float] = None
+    channel_11: Optional[float] = None
+    channel_12: Optional[float] = None
+    channel_13: Optional[float] = None
+    channel_14: Optional[float] = None
     classification: Optional[Literal["Genuine", "Counterfeit", "Suspicious"]] = None
     confidence_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     anomaly_score: Optional[float] = Field(default=None, ge=0.0)

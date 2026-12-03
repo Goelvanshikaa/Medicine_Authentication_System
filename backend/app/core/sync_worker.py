@@ -46,13 +46,16 @@ def sync_batch():
 
         logger.info(f"Attempting to sync {len(pending_scans)} scans.")
 
-        insert_query = text("""
+        channel_columns = [f"channel_{index}" for index in range(1, 15)]
+        channel_sql = ", ".join(channel_columns)
+        channel_parameters = ", ".join(f":{column}" for column in channel_columns)
+        insert_query = text(f"""
             INSERT INTO scans
-            (device_id, scan_id, batch_id, medicine_name, timestamp, channel_1, channel_2, channel_3, channel_4, channel_5, channel_6,
+            (device_id, scan_id, batch_id, medicine_name, timestamp, {channel_sql},
              classification, confidence_score, anomaly_score, classification_status, anomaly_status, final_status,
              number_of_readings, stability_cv, ml_result, sync_status)
             VALUES
-            (:device_id, :scan_id, :batch_id, :medicine_name, :timestamp, :channel_1, :channel_2, :channel_3, :channel_4, :channel_5, :channel_6,
+            (:device_id, :scan_id, :batch_id, :medicine_name, :timestamp, {channel_parameters},
              :classification, :confidence_score, :anomaly_score, :classification_status, :anomaly_status, :final_status,
              :number_of_readings, :stability_cv, CAST(:ml_result AS JSONB), :sync_status)
             ON CONFLICT (device_id, scan_id) DO NOTHING
@@ -66,12 +69,10 @@ def sync_batch():
                 "batch_id": scan.batch_id,
                 "medicine_name": scan.medicine_name,
                 "timestamp": scan.timestamp,
-                "channel_1": scan.channel_1,
-                "channel_2": scan.channel_2,
-                "channel_3": scan.channel_3,
-                "channel_4": scan.channel_4,
-                "channel_5": scan.channel_5,
-                "channel_6": scan.channel_6,
+                **{
+                    column: getattr(scan, column)
+                    for column in channel_columns
+                },
                 "classification": scan.classification,
                 "confidence_score": scan.confidence_score,
                 "anomaly_score": scan.anomaly_score,
