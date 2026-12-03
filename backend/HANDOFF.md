@@ -20,20 +20,36 @@ POST /api/scans/
   "scan_data": {
     "n_readings": 10,
     "aggregated_reading": {
-      "ch450": 1000.0,
-      "ch500": 1200.0,
-      "ch550": 1400.0,
-      "ch570": 1500.0,
-      "ch600": 1300.0,
-      "ch650": 900.0
+      "F1": 1000.0,
+      "F2": 1200.0,
+      "FZ": 1400.0,
+      "F3": 1500.0,
+      "F4": 1300.0,
+      "FY": 900.0,
+      "F5": 1100.0,
+      "FXL": 1250.0,
+      "F6": 1350.0,
+      "F7": 950.0,
+      "F8": 800.0,
+      "NIR": 700.0,
+      "VIS": 1600.0,
+      "Clear": 1800.0
     },
     "channel_std": {
-      "ch450": 5.74,
-      "ch500": 6.89,
-      "ch550": 8.04,
-      "ch570": 8.62,
-      "ch600": 7.47,
-      "ch650": 5.17
+      "F1": 5.74,
+      "F2": 6.89,
+      "FZ": 8.04,
+      "F3": 8.62,
+      "F4": 7.47,
+      "FY": 5.17,
+      "F5": 5.74,
+      "FXL": 6.89,
+      "F6": 8.04,
+      "F7": 8.62,
+      "F8": 7.47,
+      "NIR": 5.17,
+      "VIS": 5.74,
+      "Clear": 6.89
     },
     "stability_cv": 0.0057
   },
@@ -54,7 +70,7 @@ POST /api/scans/
 | `anomaly_status` | string | Yes | `GENUINE`, `COUNTERFEIT`, or `SUSPICIOUS` |
 | `final_status` | string | Yes | `GENUINE`, `COUNTERFEIT`, or `SUSPICIOUS` |
 | `scan_data.n_readings` | integer | Yes | Number of sensor rows; normally 10 |
-| `scan_data.aggregated_reading` | object | Yes | Six readings: `ch450`, `ch500`, `ch550`, `ch570`, `ch600`, `ch650` |
+| `scan_data.aggregated_reading` | object | Yes | Fourteen AS7343 readings: `F1`, `F2`, `FZ`, `F3`, `F4`, `FY`, `F5`, `FXL`, `F6`, `F7`, `F8`, `NIR`, `VIS`, `Clear` |
 | `scan_data.channel_std` | object | Yes | Standard deviation for each channel |
 | `scan_data.stability_cv` | number | Yes | Non-negative measurement stability value |
 | `explainability` | object | Yes | Classification/anomaly explanations and top engineered features |
@@ -69,11 +85,12 @@ POST /api/scans/
 - Nulls are valid for incomplete or unavailable ML results.
 
 ### Raspberry Pi / ML data pipeline
-- The Raspberry Pi produces 6 input channels for one reading.
+- The Raspberry Pi produces 14 AS7343 input channels for one reading.
 - A single sample may include 10 rows from the sensor pipeline before ML evaluation.
 - The backend expects the final ML result payload after aggregation/processing, not the raw 10-row sensor stream.
-- The ML service returns the final status, confidence/anomaly values, six aggregate channel readings, standard deviations, stability, probabilities, and explainability.
-- The backend maps `ch450` through `ch650` to its six channel columns and preserves the complete received object in `ml_result`.
+- The ML service returns the final status, confidence/anomaly values, 14 aggregate channel readings, standard deviations, stability, probabilities, and explainability.
+- The backend maps `F1` through `Clear` in the listed order to `channel_1` through `channel_14` and preserves the complete received object in `ml_result`.
+- Existing six-channel `ch450` through `ch650` results remain readable and are mapped to `channel_1` through `channel_6`; the additional columns remain null for those legacy records.
 
 ### Backend-controlled fields
 These are created by the backend and should not be provided by ML clients:
@@ -94,6 +111,14 @@ These are created by the backend and should not be provided by ML clients:
   "channel_4": 0.81,
   "channel_5": 0.90,
   "channel_6": 0.87,
+  "channel_7": 0.82,
+  "channel_8": 0.79,
+  "channel_9": 0.83,
+  "channel_10": 0.85,
+  "channel_11": 0.88,
+  "channel_12": 0.91,
+  "channel_13": 0.94,
+  "channel_14": 0.96,
   "classification": "Genuine",
   "confidence_score": 0.96,
   "anomaly_score": 0.04
@@ -112,6 +137,14 @@ These are created by the backend and should not be provided by ML clients:
   "channel_4": null,
   "channel_5": null,
   "channel_6": null,
+  "channel_7": null,
+  "channel_8": null,
+  "channel_9": null,
+  "channel_10": null,
+  "channel_11": null,
+  "channel_12": null,
+  "channel_13": null,
+  "channel_14": null,
   "classification": null,
   "confidence_score": null,
   "anomaly_score": null
@@ -144,6 +177,14 @@ Example response:
     "channel_4": 0.81,
     "channel_5": 0.90,
     "channel_6": 0.87,
+    "channel_7": 0.82,
+    "channel_8": 0.79,
+    "channel_9": 0.83,
+    "channel_10": 0.85,
+    "channel_11": 0.88,
+    "channel_12": 0.91,
+    "channel_13": 0.94,
+    "channel_14": 0.96,
     "timestamp": "2026-08-14T12:00:00Z",
     "classification": "Genuine",
     "confidence_score": 0.96,
@@ -174,6 +215,14 @@ Example response:
   "channel_4": 0.81,
   "channel_5": 0.90,
   "channel_6": 0.87,
+  "channel_7": 0.82,
+  "channel_8": 0.79,
+  "channel_9": 0.83,
+  "channel_10": 0.85,
+  "channel_11": 0.88,
+  "channel_12": 0.91,
+  "channel_13": 0.94,
+  "channel_14": 0.96,
   "timestamp": "2026-08-14T12:00:00Z",
   "classification": "Genuine",
   "confidence_score": 0.96,
@@ -304,6 +353,29 @@ Frontend/ML clients should treat these values as read-only unless the backend ex
 - Neon is used for centralized cloud storage and backup.
 - It is not required for local operation.
 - The cloud database stores the same core data model for central aggregation and analysis.
+
+#### SQL to upgrade an existing Neon database
+
+The existing `scans` table already has `channel_1` through `channel_6`. Run this SQL once in the Neon SQL Editor (or with `psql`) to add the eight columns required for 14 channels. `IF NOT EXISTS` makes it safe to rerun:
+
+```sql
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_7 DOUBLE PRECISION;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_8 DOUBLE PRECISION;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_9 DOUBLE PRECISION;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_10 DOUBLE PRECISION;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_11 DOUBLE PRECISION;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_12 DOUBLE PRECISION;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_13 DOUBLE PRECISION;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS channel_14 DOUBLE PRECISION;
+```
+
+Alternatively, run the full migration from the `backend` directory:
+
+```powershell
+python scripts/apply_migrations.py
+```
+
+The helper reads `POSTGRES_URL` from the backend environment or `.env`. The same statements are in `postgres_migrations/create_tables.sql`; for a new database, use the full migration to create both tables and indexes. This is PostgreSQL SQL; the local SQLite database is upgraded automatically when the backend starts.
 
 ### Synchronization flow
 1. Scan is created locally in SQLite.

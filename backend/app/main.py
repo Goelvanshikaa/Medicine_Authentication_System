@@ -29,6 +29,14 @@ with engine.begin() as connection:
                 channel_4 FLOAT,
                 channel_5 FLOAT,
                 channel_6 FLOAT,
+                channel_7 FLOAT,
+                channel_8 FLOAT,
+                channel_9 FLOAT,
+                channel_10 FLOAT,
+                channel_11 FLOAT,
+                channel_12 FLOAT,
+                channel_13 FLOAT,
+                channel_14 FLOAT,
                 classification TEXT,
                 confidence_score FLOAT,
                 anomaly_score FLOAT,
@@ -41,24 +49,27 @@ with engine.begin() as connection:
                 sync_status TEXT NOT NULL
             )
         """)
-        connection.exec_driver_sql("""
-            INSERT INTO scans (
-                scan_id, device_id, batch_id, medicine_name, timestamp,
-                classification, confidence_score, anomaly_score, classification_status,
-                anomaly_status, final_status, number_of_readings, stability_cv, ml_result,
-                sync_status
-            )
-            SELECT scan_id, device_id, batch_id, medicine_name, timestamp,
-                classification, confidence_score, anomaly_score, classification_status,
-                anomaly_status, final_status, number_of_readings, stability_cv, ml_result,
-                sync_status
-            FROM scans_legacy
-        """)
+        legacy_channel_columns = [
+            f"channel_{index}"
+            for index in range(1, 7)
+            if f"channel_{index}" in existing_columns
+        ]
+        copy_columns = [
+            "scan_id", "device_id", "batch_id", "medicine_name", "timestamp",
+            *legacy_channel_columns,
+            "classification", "confidence_score", "anomaly_score",
+            "classification_status", "anomaly_status", "final_status",
+            "number_of_readings", "stability_cv", "ml_result", "sync_status",
+        ]
+        columns_sql = ", ".join(copy_columns)
+        connection.exec_driver_sql(
+            f"INSERT INTO scans ({columns_sql}) "
+            f"SELECT {columns_sql} FROM scans_legacy"
+        )
         connection.exec_driver_sql("DROP TABLE scans_legacy")
     else:
         scan_columns = {
-            "channel_1": "FLOAT", "channel_2": "FLOAT", "channel_3": "FLOAT",
-            "channel_4": "FLOAT", "channel_5": "FLOAT", "channel_6": "FLOAT",
+            **{f"channel_{index}": "FLOAT" for index in range(1, 15)},
             "classification_status": "TEXT", "anomaly_status": "TEXT",
             "final_status": "TEXT", "number_of_readings": "INTEGER",
             "stability_cv": "FLOAT", "ml_result": "JSON",
@@ -92,11 +103,13 @@ app.add_middleware(
         "http://localhost:5175",
         "http://localhost:5176",
         "http://localhost:5177",
+        "http://localhost:5178",
         "http://127.0.0.1:5173",
         "http://127.0.0.1:5174",
         "http://127.0.0.1:5175",
         "http://127.0.0.1:5176",
         "http://127.0.0.1:5177",
+        "http://127.0.0.1:5178",
     ],
     allow_credentials=True,
     allow_methods=["*"],

@@ -20,6 +20,11 @@ from app.hardware.arduino_serial import (
 router = APIRouter()
 hardware_scan_lock = Lock()
 
+SPECTRAL_CHANNELS = [
+    "F1", "F2", "FZ", "F3", "F4", "FY", "F5",
+    "FXL", "F6", "F7", "F8", "NIR", "VIS", "Clear",
+]
+
 
 def run_ml_inference(readings):
     ml_root = Path(__file__).resolve().parents[3] / "ml"
@@ -52,16 +57,27 @@ def create_scan(scan: ScanCreate, db: Session = Depends(get_db)):
 
     scan_data = raw_payload.get("scan_data", {})
     aggregated = scan_data.get("aggregated_reading", {})
+    normalized_aggregated = {
+        channel.casefold(): value
+        for channel, value in aggregated.items()
+    }
+    channel_values = [
+        normalized_aggregated.get(channel.casefold())
+        for channel in SPECTRAL_CHANNELS
+    ]
+    if not any(channel.casefold() in normalized_aggregated for channel in SPECTRAL_CHANNELS):
+        channel_values = [
+            normalized_aggregated.get(channel)
+            for channel in ("ch450", "ch500", "ch550", "ch570", "ch600", "ch650")
+        ]
     ml_mapping = {
         "medicine_name": raw_payload.get("medicine"),
         "confidence_score": raw_payload.get("classification_confidence"),
         "classification": (raw_payload.get("final_status") or "").title() or None,
-        "channel_1": aggregated.get("ch450"),
-        "channel_2": aggregated.get("ch500"),
-        "channel_3": aggregated.get("ch550"),
-        "channel_4": aggregated.get("ch570"),
-        "channel_5": aggregated.get("ch600"),
-        "channel_6": aggregated.get("ch650"),
+        **{
+            f"channel_{index}": value
+            for index, value in enumerate(channel_values, start=1)
+        },
         "classification_status": raw_payload.get("classification_status"),
         "anomaly_status": raw_payload.get("anomaly_status"),
         "final_status": raw_payload.get("final_status"),
