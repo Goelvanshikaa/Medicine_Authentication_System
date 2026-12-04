@@ -1,4 +1,6 @@
+import asyncio
 from datetime import datetime, timezone
+from threading import Thread
 
 import pytest
 from sqlalchemy import create_engine
@@ -31,6 +33,9 @@ class FakePGEngine:
             raise RuntimeError("Network failure during synchronization")
         self.executed.extend(params)
         return None
+
+    def dispose(self):
+        pass
 
 
 @pytest.fixture
@@ -124,6 +129,7 @@ def test_rerunning_sync_does_not_duplicate_records(sqlite_session_factory, monke
     assert len(fake_engine.executed) == 1
     assert fake_engine.executed[0]["device_id"] == "device-1"
     assert fake_engine.executed[0]["scan_id"] == scan.scan_id
+    assert fake_engine.executed[0]["sync_status"] == "synced"
 
     db = sqlite_session_factory()
     try:
@@ -271,3 +277,50 @@ def test_device_id_scan_id_idempotency_is_enforced_by_unique_key(sqlite_session_
     assert len(fake_engine.executed) == 1
     assert fake_engine.executed[0]["device_id"] == "device-dup"
     assert fake_engine.executed[0]["scan_id"] == scan.scan_id
+
+
+def test_request_sync_wakes_loop_from_request_thread(monkeypatch):
+    loop = asyncio.new_event_loop()
+    event = asyncio.Event()
+    monkeypatch.setattr(sync_worker, "sync_loop", loop)
+    monkeypatch.setattr(sync_worker, "sync_event", event)
+
+    async def wait_for_sync_request():
+        request_thread = Thread(target=sync_worker.request_sync)
+        request_thread.start()
+        try:
+            await asyncio.wait_for(event.wait(), timeout=1)
+        finally:
+            request_thread.join()
+
+    try:
+        loop.run_until_complete(wait_for_sync_request())
+    finally:
+        loop.close()
+
+
+def test_sync_loop_checks_pending_records_immediately(monkeypatch):
+    sync_event = asyncio.Event()
+    monkeypatch.setattr(sync_worker, "sync_event", sync_event)
+    calls = []
+
+    def fake_sync_batch():
+        calls.append(True)
+        return False
+
+    monkeypatch.setattr(sync_worker, "sync_batch", fake_sync_batch)
+
+    async def verify_initial_sync_attempt():
+        task = asyncio.create_task(sync_worker.persistent_sync_loop())
+        try:
+            for _ in range(100):
+                if calls:
+                    return
+                await asyncio.sleep(0.01)
+            pytest.fail("The sync loop did not attempt a sync on startup.")
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(verify_initial_sync_attempt())
