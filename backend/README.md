@@ -7,7 +7,7 @@ This is the FastAPI backend module for the capstone project. It runs locally on 
 - **FastAPI**: Provides REST APIs.
 - **SQLite**: Stores local batch and scan data.
 - **SQLAlchemy**: ORM for database queries.
-- **Sync Worker**: A persistent asynchronous loop that checks for pending local scans and pushes them to PostgreSQL when online.
+- **Sync Worker**: A persistent asynchronous loop that is woken when a scan is saved and periodically retries pending scans to PostgreSQL when online.
 
 ## Installation (Raspberry Pi or Local PC)
 

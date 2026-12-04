@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
+from typing import Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -17,6 +18,7 @@ from app.core.config import settings
 
 
 router = APIRouter()
+trigger_sync: Optional[Callable[[], None]] = None
 
 
 # ============================================================
@@ -207,6 +209,9 @@ def create_scan(scan: ScanCreate, db: Session):
     except Exception:
         db.rollback()
         raise
+
+    if trigger_sync is not None:
+        trigger_sync()
 
     return new_scan
 

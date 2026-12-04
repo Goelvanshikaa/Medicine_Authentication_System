@@ -381,7 +381,7 @@ The helper reads `POSTGRES_URL` from the backend environment or `.env`. The same
 1. Scan is created locally in SQLite.
 2. Local record is marked `pending`.
 3. Backend immediately returns the result to the caller.
-4. Background sync worker uploads pending scans to Neon.
+4. Saving a scan wakes the background sync worker, which uploads pending scans to Neon; periodic retries handle unavailable connections.
 5. After successful confirmation, local row is set to `synced`.
 6. The SQLite record is not deleted until cloud confirmation succeeds.
 

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.api import endpoints_scans
 import app.database.session as db_session
 from app.database import models
 from app.main import app
@@ -54,6 +55,20 @@ def test_valid_scan_creation(scan_payload):
     assert body["batch_id"] == "BATCH_API_001"
     assert body["classification"] == "Genuine"
     assert body["sync_status"] == "pending"
+
+
+def test_saved_scan_wakes_sync_worker(monkeypatch, scan_payload):
+    sync_requests = []
+    monkeypatch.setattr(
+        endpoints_scans,
+        "trigger_sync",
+        lambda: sync_requests.append(True),
+    )
+
+    response = client.post("/api/scans/", json=scan_payload)
+
+    assert response.status_code == 201
+    assert sync_requests == [True]
 
 
 def test_scan_with_nullable_fields():
