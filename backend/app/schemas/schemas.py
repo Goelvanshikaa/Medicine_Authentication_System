@@ -45,7 +45,10 @@ class MLClassificationExplanation(BaseModel):
     predicted_medicine: Optional[str] = None
     status: Optional[str] = None
     reason: Optional[str] = None
-    top_channels: List[MLTopChannel] = Field(default_factory=list)
+
+    top_channels: List[MLTopChannel] = Field(
+        default_factory=list
+    )
 
 
 class MLAnomalyExplanation(BaseModel):
@@ -53,10 +56,18 @@ class MLAnomalyExplanation(BaseModel):
     explains: Optional[str] = None
     status: Optional[str] = None
 
+    # Additional anomaly explanation metadata
+    anomaly_percentage_type: Optional[str] = None
+    interpretation: Optional[str] = None
+
 
 class MLExplainability(BaseModel):
     summary: Optional[str] = None
-    narrative: List[str] = Field(default_factory=list)
+
+    narrative: List[str] = Field(
+        default_factory=list
+    )
+
     classification: Optional[MLClassificationExplanation] = None
     anomaly: Optional[MLAnomalyExplanation] = None
 
@@ -66,10 +77,23 @@ class MLExplainability(BaseModel):
 # ============================================================
 
 class MLScanData(BaseModel):
-    n_readings: Optional[int] = Field(default=None, ge=1)
-    aggregated_reading: Dict[str, float] = Field(default_factory=dict)
-    channel_std: Dict[str, float] = Field(default_factory=dict)
-    stability_cv: Optional[float] = Field(default=None, ge=0.0)
+    n_readings: Optional[int] = Field(
+        default=None,
+        ge=1,
+    )
+
+    aggregated_reading: Dict[str, float] = Field(
+        default_factory=dict
+    )
+
+    channel_std: Dict[str, float] = Field(
+        default_factory=dict
+    )
+
+    stability_cv: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+    )
 
 
 # ============================================================
@@ -91,11 +115,15 @@ class ScanAnalysisRequest(BaseModel):
     """
 
     reading: Dict[str, float]
-    n_readings: int = Field(default=100, ge=1)
+
+    n_readings: int = Field(
+        default=100,
+        ge=1,
+    )
 
 
 # ============================================================
-# SCAN SCHEMAS
+# SCAN BASE SCHEMA
 # ============================================================
 
 class ScanBase(BaseModel):
@@ -103,6 +131,7 @@ class ScanBase(BaseModel):
     batch_id: Optional[str] = None
     medicine_name: Optional[str] = None
 
+    # Existing database channel columns
     channel_1: Optional[float] = None
     channel_2: Optional[float] = None
     channel_3: Optional[float] = None
@@ -119,13 +148,22 @@ class ScanBase(BaseModel):
     channel_14: Optional[float] = None
 
     classification: Optional[str] = None
+
     confidence_score: Optional[float] = Field(
         default=None,
         ge=0.0,
         le=1.0,
     )
-    anomaly_score: Optional[float] = Field(default=None, ge=0.0)
 
+    anomaly_score: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+    )
+
+
+# ============================================================
+# SCAN CREATE SCHEMA
+# ============================================================
 
 class ScanCreate(ScanBase):
     medicine: Optional[str] = None
@@ -136,12 +174,25 @@ class ScanCreate(ScanBase):
         le=1.0,
     )
 
-    # Keep these as strings because the ML model returns
-    # values such as HIGH_CONFIDENCE and EXTREME_ANOMALY.
+    # Classification and authentication statuses
     classification_status: Optional[str] = None
     anomaly_status: Optional[str] = None
     final_status: Optional[str] = None
 
+    classification_accepted: Optional[bool] = None
+
+    # NEW: normalized anomaly index (0-100)
+    anomaly_percentage: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+    )
+
+    # Anomaly calibration boundaries
+    genuine_threshold: Optional[float] = None
+    counterfeit_threshold: Optional[float] = None
+
+    # Explainability and acquisition information
     explainability: Optional[MLExplainability] = None
     scan_data: Optional[MLScanData] = None
 
@@ -150,14 +201,20 @@ class ScanCreate(ScanBase):
     )
 
 
+# ============================================================
+# SCAN RESPONSE SCHEMA
+# ============================================================
+
 class ScanResponse(ScanBase):
     id: int
     scan_id: int
+
     device_id: str
     timestamp: datetime
     sync_status: str
 
     medicine: Optional[str] = None
+
     classification_confidence: Optional[float] = None
     classification_status: Optional[str] = None
     anomaly_status: Optional[str] = None
@@ -165,6 +222,10 @@ class ScanResponse(ScanBase):
 
     number_of_readings: Optional[int] = None
     stability_cv: Optional[float] = None
+
+    # Complete ML response, including anomaly_percentage
     ml_result: Optional[dict] = None
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True
+    )

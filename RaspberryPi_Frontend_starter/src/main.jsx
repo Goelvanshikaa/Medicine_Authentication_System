@@ -37,6 +37,7 @@ function formatTimestamp(value) {
   });
 }
 
+
 function formatNumber(value, digits = 3) {
   if (value == null || !Number.isFinite(Number(value))) {
     return "N/A";
@@ -53,8 +54,12 @@ function formatNumber(value, digits = 3) {
 function normalizeResult(data) {
   const scan = data.scan || data;
 
-  // A new scan returns data.result.
-  // A previously saved scan returns scan.ml_result.
+  // New scan:
+  //   data.result contains the ML response.
+  //
+  // Previously saved scan:
+  //   data.ml_result contains the ML response.
+
   const model =
     data.result ||
     data.ml_result ||
@@ -100,9 +105,26 @@ function normalizeResult(data) {
       scan.confidence_score ??
       null,
 
+    // Original squared Mahalanobis distance.
     anomalyScore:
       model.anomaly_score ??
       scan.anomaly_score ??
+      null,
+
+    // NEW: normalized 0-100 anomaly index.
+    anomalyPercentage:
+      model.anomaly_percentage ??
+      scan.ml_result?.anomaly_percentage ??
+      null,
+
+    genuineThreshold:
+      model.genuine_threshold ??
+      scan.ml_result?.genuine_threshold ??
+      null,
+
+    counterfeitThreshold:
+      model.counterfeit_threshold ??
+      scan.ml_result?.counterfeit_threshold ??
       null,
 
     classificationStatus:
@@ -148,6 +170,11 @@ function normalizeResult(data) {
 // ============================================================
 
 function Metric({ label, value, percent }) {
+  const safePercent = Math.max(
+    0,
+    Math.min(100, Number(percent) || 0)
+  );
+
   return (
     <div className="metric">
       <span>{label}</span>
@@ -157,7 +184,7 @@ function Metric({ label, value, percent }) {
       </strong>
 
       <i>
-        <em style={{ width: `${percent}%` }} />
+        <em style={{ width: `${safePercent}%` }} />
       </i>
     </div>
   );
@@ -536,14 +563,17 @@ function App() {
           )
         );
 
+  // IMPORTANT:
+  // The anomaly index is already normalized to 0-100.
+  // Do not calculate this percentage from anomalyScore.
   const anomaly =
-    result?.anomalyScore == null
+    result?.anomalyPercentage == null
       ? 0
       : Math.max(
           0,
           Math.min(
             100,
-            Math.round(Number(result.anomalyScore))
+            Number(result.anomalyPercentage)
           )
         );
 
@@ -821,15 +851,20 @@ function App() {
                 />
 
                 <Metric
-                  label="Anomaly Score"
+                  label="Anomaly Index"
                   value={
-                    result.anomalyScore == null
+                    result.anomalyPercentage == null
                       ? "N/A"
-                      : Number(result.anomalyScore).toFixed(2)
+                      : Number(result.anomalyPercentage).toFixed(2)
                   }
                   percent={anomaly}
                 />
               </div>
+
+              <p className="raw-anomaly-score">
+                <strong>Raw Mahalanobis Score:</strong>{" "}
+                {formatNumber(result.anomalyScore, 4)}
+              </p>
             </div>
 
 
@@ -957,6 +992,21 @@ function App() {
               <strong>Final status:</strong>{" "}
               {result.finalStatus}
             </p>
+
+            <p>
+              <strong>Genuine reference threshold:</strong>{" "}
+              {formatNumber(result.genuineThreshold, 4)}
+            </p>
+
+            <p>
+              <strong>Upper anomaly boundary:</strong>{" "}
+              {formatNumber(result.counterfeitThreshold, 4)}
+            </p>
+
+            <small>
+              Anomaly Index is a normalized reference-distance measure,
+              not a probability that the medicine is counterfeit.
+            </small>
           </div>
 
 
@@ -1110,4 +1160,8 @@ function App() {
 // RENDER APPLICATION
 // ============================================================
 
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(
+  document.getElementById("root")
+).render(
+  <App />
+);

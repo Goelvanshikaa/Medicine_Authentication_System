@@ -1,8 +1,8 @@
 
 #include <Wire.h>
-#include <Adafruit_AS7343.h>
+#include <AS7343_7Semi.h>
 
-Adafruit_AS7343 as7343;
+AS7343_7Semi as7343;
 
 const unsigned long BAUD_RATE = 115200;
 const int REQUIRED_READINGS = 100;
@@ -14,18 +14,27 @@ const int MAX_ATTEMPTS = 120;
 
 void setup() {
   Serial.begin(BAUD_RATE);
-  Wire.begin();
+  delay(500);
 
   if (!as7343.begin()) {
     Serial.println("ERROR:SENSOR_NOT_FOUND");
+
     while (true) {
       delay(1000);
     }
   }
 
-  as7343.setGain(AS7343_GAIN_64X);
-  as7343.setATIME(29);
-  as7343.setASTEP(599);
+  as7343.powerOn();
+
+  // Configure all 18 Auto-SMUX slots.
+  as7343.configureAutoSMUX();
+
+  // Use the same integration preset as your previous sketch:
+  // ATIME = 29, ASTEP = 599.
+  as7343.setIntegration();
+
+  // Keep gain fixed across all scans.
+  as7343.setGain(AS7343_7Semi::Gain::X64);
 
   Serial.println("STATUS:READY");
 }
@@ -34,41 +43,41 @@ void setup() {
 // SEND ONE MEASUREMENT AS JSON
 // --------------------------------------------------
 
-void sendReading(uint16_t values[18]) {
+void sendReading() {
   Serial.print("{");
 
   Serial.print("\"F2_425\":");
-  Serial.print(values[AS7343_CHANNEL_F2]);
+  Serial.print(as7343.violetBlue_F2());
 
   Serial.print(",\"FZ_450\":");
-  Serial.print(values[AS7343_CHANNEL_FZ]);
+  Serial.print(as7343.blue_FZ());
 
   Serial.print(",\"F3_475\":");
-  Serial.print(values[AS7343_CHANNEL_F3]);
+  Serial.print(as7343.blueCyan_F3());
 
   Serial.print(",\"F4_515\":");
-  Serial.print(values[AS7343_CHANNEL_F4]);
+  Serial.print(as7343.green_F4());
 
   Serial.print(",\"F5_550\":");
-  Serial.print(values[AS7343_CHANNEL_F5]);
+  Serial.print(as7343.greenYellow_F5());
 
   Serial.print(",\"FY_555\":");
-  Serial.print(values[AS7343_CHANNEL_FY]);
+  Serial.print(as7343.yellowGreen_FY());
 
   Serial.print(",\"FXL_600\":");
-  Serial.print(values[AS7343_CHANNEL_FXL]);
+  Serial.print(as7343.orange_FXL());
 
   Serial.print(",\"F6_640\":");
-  Serial.print(values[AS7343_CHANNEL_F6]);
+  Serial.print(as7343.red_F6());
 
   Serial.print(",\"F7_690\":");
-  Serial.print(values[AS7343_CHANNEL_F7]);
+  Serial.print(as7343.deepRed_F7());
 
   Serial.print(",\"NIR_855\":");
-  Serial.print(values[AS7343_CHANNEL_NIR]);
+  Serial.print(as7343.nearInfrared_NIR());
 
   Serial.print(",\"VIS\":");
-  Serial.print(values[AS7343_CHANNEL_VIS]);
+  Serial.print(as7343.getVIS());
 
   Serial.println("}");
 }
@@ -89,15 +98,12 @@ void performScan() {
   ) {
     attempts++;
 
-    uint16_t values[18] = {0};
-
-    bool success = as7343.readAllChannels(values);
-
-    if (!success) {
+    // read() starts a measurement and updates the getters.
+    if (!as7343.read()) {
       continue;
     }
 
-    sendReading(values);
+    sendReading();
 
     successfulReadings++;
 

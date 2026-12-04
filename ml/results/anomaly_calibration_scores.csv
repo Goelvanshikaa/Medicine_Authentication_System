@@ -1,4 +1,4 @@
-medicine,n_reference_samples,n_reference_measurements,score_min,score_median,score_max,genuine_percentile,genuine_threshold,counterfeit_percentile,counterfeit_threshold
-Dolonex,3,300,1.1481491709951084,1.7525310846948843,2.3455972477232283,95,2.286290631420394,99,2.3337359244626614
-Domperidone,3,300,1.1228858911191097,2.436231408696731,4.755774262822305,95,4.523819977409747,99,4.709383405739794
-Etoricoxib,5,500,1.7303131680163217,2.024750566482912,4.484773122041002,95,4.03412416901286,99,4.394643331435374
+medicine,calibration_status,calibration_reason,n_reference_samples,n_unique_scores,score_min,score_median,score_max,score_std,genuine_threshold,upper_anomaly_threshold,calibration_method
+Dolonex,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,3,2,0.0,0.9999999999999998,0.9999999999999998,0.47140452079103157,0.0,0.9999999999999998,observed_reference_range
+Domperidone,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,3,2,0.0,0.9999999999999998,0.9999999999999998,0.47140452079103157,0.0,0.9999999999999998,observed_reference_range
+Etoricoxib,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,5,2,0.9999999999999996,0.9999999999999996,4.499999999999999,1.7146428199482242,0.9999999999999996,4.499999999999999,observed_reference_range
