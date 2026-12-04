@@ -1005,18 +1005,19 @@ def calculate_anomaly_score(
 # ANOMALY INTERPRETATION
 # ============================================================
 
+
 def interpret_anomaly(
     anomaly_score,
     genuine_threshold,
     counterfeit_threshold,
 ):
     """
-    Interpret the squared Mahalanobis distance using three zones.
+    Convert squared Mahalanobis distance into a 0-100 index.
 
-    genuine_threshold: conservative upper envelope of genuine references.
-    counterfeit_threshold: compatibility name for the high-deviation
-        boundary. It is NOT a validated counterfeit threshold.
+    counterfeit_threshold is retained as the existing API key,
+    but represents a provisional high-deviation boundary.
     """
+
     score = float(anomaly_score)
     genuine = float(genuine_threshold)
     high_deviation = float(counterfeit_threshold)
@@ -1032,15 +1033,25 @@ def interpret_anomaly(
     ):
         raise ValueError("Anomaly thresholds are invalid.")
 
+    # Normalize against the higher high-deviation threshold.
     anomaly_percentage = float(
-        np.clip((score / high_deviation) * 100.0, 0.0, 100.0)
+        np.clip(
+            (score / high_deviation) * 100.0,
+            0.0,
+            100.0,
+        )
     )
 
     if score <= genuine:
+
         anomaly_status = "WITHIN_GENUINE_REFERENCE_RANGE"
+
     elif score <= high_deviation:
+
         anomaly_status = "REVIEW_REQUIRED"
+
     else:
+
         anomaly_status = "HIGH_DEVIATION"
 
     return {
@@ -1050,6 +1061,60 @@ def interpret_anomaly(
         "counterfeit_threshold": high_deviation,
         "anomaly_status": anomaly_status,
     }
+
+
+def build_explanation(classification, anomaly):
+
+    explanation = [
+        (
+            f"Predicted medicine: "
+            f"{classification['medicine']}."
+        ),
+        (
+            "Classification confidence: "
+            f"{classification['classification_confidence']:.2%}."
+        ),
+    ]
+
+    if not classification["classification_accepted"]:
+
+        explanation.append(
+            "Classification confidence is below the configured "
+            "acceptance threshold."
+        )
+
+    status = anomaly["anomaly_status"]
+
+    if status == "WITHIN_GENUINE_REFERENCE_RANGE":
+
+        explanation.append(
+            "The spectral reading is within the configured "
+            "genuine reference boundary."
+        )
+
+    elif status == "REVIEW_REQUIRED":
+
+        explanation.append(
+            "The spectral reading exceeds the genuine reference "
+            "boundary and requires further verification."
+        )
+
+    elif status == "HIGH_DEVIATION":
+
+        explanation.append(
+            "The spectral reading exceeds the configured "
+            "high-deviation boundary. Further investigation is required."
+        )
+
+    elif status == "INSUFFICIENT_REFERENCE_DATA":
+
+        explanation.append(
+            "No calibrated anomaly reference is available "
+            "for this medicine."
+        )
+
+    return explanation
+
 
 
 # ============================================================

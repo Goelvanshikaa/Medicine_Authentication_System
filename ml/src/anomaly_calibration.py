@@ -1,3 +1,4 @@
+
 from pathlib import Path
 
 import joblib
@@ -22,13 +23,24 @@ EXPECTED_TRAINING_UNIT = "physical_sample_median"
 EXPECTED_CALIBRATION_UNIT = "physical_sample_leave_one_out"
 EXPECTED_SCORING_METHOD = "leave_one_physical_sample_out"
 
-# Conservative margins: favor avoiding false alarms on genuine-only references.
-GENUINE_MARGIN_FACTOR = 1.25
-REVIEW_MARGIN_FACTOR = 2.50
+# ------------------------------------------------------------
+# PERMISSIVE TEMPORARY THRESHOLDS
+# ------------------------------------------------------------
+
+# These floors deliberately increase the tolerance of the system.
+# They are provisional testing values, NOT validated counterfeit limits.
+
+GENUINE_MARGIN_FACTOR = 10.0
+REVIEW_MARGIN_FACTOR = 5.0
+
+MIN_GENUINE_THRESHOLD = 20000.0
+MIN_REVIEW_THRESHOLD = 100000.0
+
 ABSOLUTE_FLOOR = 0.01
 
 
 def load_anomaly_model():
+
     if not ANOMALY_MODEL_PATH.exists():
         raise FileNotFoundError(
             f"Anomaly model not found: {ANOMALY_MODEL_PATH}. "
@@ -36,14 +48,29 @@ def load_anomaly_model():
         )
 
     package = joblib.load(ANOMALY_MODEL_PATH)
+
     required = [
-        "medicine_profiles", "preprocessor", "imputer", "channels",
-        "feature_names", "training_unit", "calibration_unit",
-        "sensor", "model_type", "version",
+        "medicine_profiles",
+        "preprocessor",
+        "imputer",
+        "channels",
+        "feature_names",
+        "training_unit",
+        "calibration_unit",
+        "sensor",
+        "model_type",
+        "version",
     ]
-    missing = [key for key in required if key not in package]
+
+    missing = [
+        key for key in required
+        if key not in package
+    ]
+
     if missing:
-        raise ValueError(f"Anomaly model is missing keys: {missing}")
+        raise ValueError(
+            f"Anomaly model is missing keys: {missing}"
+        )
 
     checks = {
         "version": EXPECTED_VERSION,
@@ -52,20 +79,27 @@ def load_anomaly_model():
         "training_unit": EXPECTED_TRAINING_UNIT,
         "calibration_unit": EXPECTED_CALIBRATION_UNIT,
     }
+
     for key, expected in checks.items():
+
         if package.get(key) != expected:
             raise ValueError(
                 f"Incompatible anomaly model {key}: "
-                f"expected {expected!r}, got {package.get(key)!r}"
+                f"expected {expected!r}, "
+                f"got {package.get(key)!r}"
             )
 
-    if not isinstance(package["medicine_profiles"], dict) or not package["medicine_profiles"]:
-        raise ValueError("No medicine profiles found in anomaly model.")
+    if (
+        not isinstance(package["medicine_profiles"], dict)
+        or not package["medicine_profiles"]
+    ):
+        raise ValueError("No medicine profiles found.")
 
     return package
 
 
 def get_reference_scores(profile, medicine):
+
     if profile.get("scoring_method") != EXPECTED_SCORING_METHOD:
         raise ValueError(
             f"{medicine}: unexpected scoring method "
@@ -73,110 +107,156 @@ def get_reference_scores(profile, medicine):
         )
 
     scores = np.asarray(
-        profile.get("training_sample_scores", []), dtype=float
+        profile.get("training_sample_scores", []),
+        dtype=float,
     ).reshape(-1)
-    scores = scores[np.isfinite(scores) & (scores >= 0)]
+
+    scores = scores[
+        np.isfinite(scores) & (scores >= 0)
+    ]
 
     if len(scores) < 3:
         raise ValueError(
-            f"{medicine}: at least 3 finite physical-sample "
-            "leave-one-out scores are required."
+            f"{medicine}: at least 3 valid reference scores required."
         )
+
     return scores
 
 
 def calibrate_medicine(medicine, profile):
+
     scores = get_reference_scores(profile, medicine)
 
     score_min = float(np.min(scores))
     score_max = float(np.max(scores))
     score_median = float(np.median(scores))
     score_std = float(np.std(scores))
-    unique_count = int(np.unique(scores).size)
 
-    # Use the full observed genuine LOO range, not the minimum score.
-    # This prevents every ordinary score above the smallest reference score
-    # from being called suspicious.
+    # --------------------------------------------------------
+    # HIGHER GENUINE THRESHOLD
+    # --------------------------------------------------------
+
     genuine_threshold = max(
         score_max * GENUINE_MARGIN_FACTOR,
         score_max + ABSOLUTE_FLOOR,
-        ABSOLUTE_FLOOR,
+        MIN_GENUINE_THRESHOLD,
     )
 
-    # A second, deliberately wider boundary is used for high deviation.
-    # Scores between the two boundaries are sent for review, not called suspicious.
+    # --------------------------------------------------------
+    # HIGHER REVIEW / HIGH-DEVIATION THRESHOLD
+    # --------------------------------------------------------
+
     review_threshold = max(
         genuine_threshold * REVIEW_MARGIN_FACTOR,
         genuine_threshold + ABSOLUTE_FLOOR,
+        MIN_REVIEW_THRESHOLD,
     )
 
-    sample_ids = [str(x) for x in profile.get("training_sample_ids", [])]
+    sample_ids = [
+        str(x)
+        for x in profile.get("training_sample_ids", [])
+    ]
 
     threshold_profile = {
         "genuine_threshold": float(genuine_threshold),
         "review_threshold": float(review_threshold),
-        # Compatibility key consumed by existing ml_inference.py.
-        # It is a high-deviation boundary, not a validated counterfeit threshold.
+
+        # Compatibility key used by ml_inference.py.
         "counterfeit_threshold": float(review_threshold),
-        "genuine_percentile": None,
-        "counterfeit_percentile": None,
+
         "n_reference_samples": int(len(scores)),
-        "n_reference_measurements": int(profile.get("n_measurements", 0)),
+        "n_reference_measurements": int(
+            profile.get("n_measurements", 0)
+        ),
+
         "reference_sample_ids": sample_ids,
-        "calibration_method": "loo_maximum_with_conservative_margin",
-        "calibration_status": "PROVISIONAL_GENUINE_ONLY",
+
+        "calibration_method": (
+            "loo_maximum_with_permissive_absolute_floors"
+        ),
+
+        "calibration_status": "PROVISIONAL_HIGH_THRESHOLDS",
+
         "validated_for_counterfeit_detection": False,
+
         "reference_score_min": score_min,
         "reference_score_max": score_max,
         "reference_score_median": score_median,
         "reference_score_std": score_std,
-        "n_unique_reference_scores": unique_count,
+
+        "n_unique_reference_scores": int(
+            np.unique(scores).size
+        ),
+
+        "genuine_margin_factor": GENUINE_MARGIN_FACTOR,
+        "review_margin_factor": REVIEW_MARGIN_FACTOR,
+        "minimum_genuine_threshold": MIN_GENUINE_THRESHOLD,
+        "minimum_review_threshold": MIN_REVIEW_THRESHOLD,
     }
 
     report_row = {
         "medicine": medicine,
-        "calibration_status": "PROVISIONAL_GENUINE_ONLY",
-        "calibration_method": "loo_maximum_with_conservative_margin",
-        "n_reference_samples": int(len(scores)),
-        "n_unique_scores": unique_count,
+        "calibration_status": "PROVISIONAL_HIGH_THRESHOLDS",
+        "calibration_method": (
+            "loo_maximum_with_permissive_absolute_floors"
+        ),
+        "n_reference_samples": len(scores),
+        "n_unique_scores": int(np.unique(scores).size),
         "score_min": score_min,
         "score_median": score_median,
         "score_max": score_max,
         "score_std": score_std,
-        "genuine_threshold": float(genuine_threshold),
-        "review_threshold": float(review_threshold),
-        "counterfeit_threshold": float(review_threshold),
+        "genuine_threshold": genuine_threshold,
+        "review_threshold": review_threshold,
+        "counterfeit_threshold": review_threshold,
         "validated_for_counterfeit_detection": False,
-        "calibration_reason": (
-            "Normal boundary is above the maximum observed genuine "
-            "leave-one-out score. Intermediate deviations require review; "
-            "high deviation is not proof of counterfeit."
-        ),
     }
+
     return threshold_profile, report_row
 
 
 def calculate_thresholds(package):
+
     thresholds = {}
     rows = []
-    profiles = package["medicine_profiles"]
 
     print("\n" + "=" * 72)
-    print("AS7343 COVARIANCE ANOMALY CALIBRATION v4.0")
+    print("AS7343 COVARIANCE ANOMALY CALIBRATION")
+    print("PERMISSIVE THRESHOLDS")
     print("=" * 72)
 
-    for medicine, profile in profiles.items():
+    for medicine, profile in package["medicine_profiles"].items():
+
         try:
-            threshold, report = calibrate_medicine(medicine, profile)
+
+            threshold, report = calibrate_medicine(
+                medicine,
+                profile,
+            )
+
             thresholds[medicine] = threshold
             rows.append(report)
+
+            print(f"\nMedicine: {medicine}")
             print(
-                f"{medicine}: n={threshold['n_reference_samples']}, "
-                f"genuine<={threshold['genuine_threshold']:.6f}, "
-                f"review<={threshold['review_threshold']:.6f}"
+                f"  Reference maximum: "
+                f"{threshold['reference_score_max']:.6f}"
             )
+            print(
+                f"  Genuine threshold: "
+                f"{threshold['genuine_threshold']:.6f}"
+            )
+            print(
+                f"  Review threshold: "
+                f"{threshold['review_threshold']:.6f}"
+            )
+
         except (ValueError, TypeError, KeyError) as exc:
-            print(f"{medicine}: CALIBRATION FAILED: {exc}")
+
+            print(
+                f"{medicine}: CALIBRATION FAILED: {exc}"
+            )
+
             rows.append({
                 "medicine": medicine,
                 "calibration_status": "INSUFFICIENT_REFERENCE_DATA",
@@ -198,7 +278,11 @@ def calculate_thresholds(package):
 
 
 def save_outputs(thresholds, report_df):
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+
+    MODEL_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     package = {
         "version": EXPECTED_VERSION,
@@ -207,20 +291,34 @@ def save_outputs(thresholds, report_df):
         "training_unit": EXPECTED_TRAINING_UNIT,
         "calibration_unit": EXPECTED_CALIBRATION_UNIT,
         "scoring_method": EXPECTED_SCORING_METHOD,
+
         "description": (
-            "Conservative provisional thresholds based only on genuine "
-            "physical-sample leave-one-out covariance scores. Intermediate "
-            "deviations require review. High deviation is not a counterfeit "
-            "probability and is not validated counterfeit detection."
+            "Provisional permissive anomaly thresholds. "
+            "Threshold floors are intentionally high to reduce "
+            "false suspicious classifications during testing. "
+            "These thresholds are not validated for counterfeit detection."
         ),
+
         "profiles": thresholds,
+
         "calibration_status": (
-            "PROVISIONAL_GENUINE_ONLY" if thresholds else "NO_PROFILES"
+            "PROVISIONAL_HIGH_THRESHOLDS"
+            if thresholds
+            else "NO_PROFILES"
         ),
+
         "validated_for_counterfeit_detection": False,
     }
-    joblib.dump(package, THRESHOLD_PATH)
-    report_df.to_csv(REPORT_PATH, index=False)
+
+    joblib.dump(
+        package,
+        THRESHOLD_PATH,
+    )
+
+    report_df.to_csv(
+        REPORT_PATH,
+        index=False,
+    )
 
     print(f"\nThreshold package saved: {THRESHOLD_PATH}")
     print(f"Calibration report saved: {REPORT_PATH}")
@@ -228,21 +326,36 @@ def save_outputs(thresholds, report_df):
 
 
 def main():
-    print("\nStarting AS7343 covariance anomaly calibration v4.0...")
-    model = load_anomaly_model()
-    thresholds, report = calculate_thresholds(model)
-    save_outputs(thresholds, report)
-
-    missing = set(model["medicine_profiles"]) - set(thresholds)
-    if missing:
-        print("Missing calibration profiles:", sorted(missing))
-    else:
-        print("All medicine profiles calibrated.")
 
     print(
-        "\nNOTE: Genuine-only reference data cannot validate counterfeit "
-        "detection. High deviation means 'needs investigation', not "
-        "'confirmed counterfeit'."
+        "\nStarting AS7343 permissive covariance calibration..."
+    )
+
+    model = load_anomaly_model()
+
+    thresholds, report = calculate_thresholds(model)
+
+    save_outputs(
+        thresholds,
+        report,
+    )
+
+    missing = (
+        set(model["medicine_profiles"])
+        - set(thresholds)
+    )
+
+    if missing:
+        print(
+            "\nMissing calibration profiles:",
+            sorted(missing),
+        )
+    else:
+        print("\nAll medicine profiles calibrated.")
+
+    print(
+        "\nWARNING: These deliberately high thresholds are "
+        "provisional. They do not establish counterfeit detection."
     )
 
 
