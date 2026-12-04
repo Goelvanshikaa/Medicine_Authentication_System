@@ -3,7 +3,7 @@ import json
 import logging
 
 # pyrefly: ignore [missing-import]
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
