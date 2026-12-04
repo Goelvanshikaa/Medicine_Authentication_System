@@ -27,7 +27,7 @@ except ImportError:
         TRAIN_PATH,
         MODEL_DIR,
     )
-    from preprocessing import AS7343Preprocessor
+    from ml.src.preprocessing import AS7343Preprocessor
 
 
 # ============================================================
@@ -40,7 +40,7 @@ MODEL_DIR.mkdir(parents=True, exist_ok=True)
 ANOMALY_MODEL_PATH = MODEL_DIR / "anomaly_model.joblib"
 
 SENSOR_NAME = "AS7343"
-MODEL_VERSION = "3.0"
+MODEL_VERSION = "4.0"
 
 MIN_PHYSICAL_SAMPLES_PER_MEDICINE = 3
 
@@ -577,6 +577,7 @@ def save_model(
 
         "training_unit": "physical_sample_median",
         "calibration_unit": "physical_sample_leave_one_out",
+        "scoring_method": "leave_one_physical_sample_out",
 
         "channels": list(CHANNELS),
         "target": TARGET,
@@ -652,7 +653,7 @@ def main():
 
     print("\n")
     print("=" * 65)
-    print("STARTING AS7343 ANOMALY TRAINING")
+    print("STARTING AS7343 COVARIANCE ANOMALY TRAINING (v4.0)")
     print("=" * 65)
 
     # 1. Load individual training readings.

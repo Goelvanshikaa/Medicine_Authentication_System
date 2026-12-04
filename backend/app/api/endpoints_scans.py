@@ -8,13 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.database.models import Scan
-
 from app.schemas.schemas import (
     ScanAnalysisRequest,
     ScanCreate,
     ScanResponse,
 )
-
 from app.core.config import settings
 
 
@@ -41,28 +39,46 @@ AS7343_DATABASE_MAPPING = {
 
 
 # ============================================================
+# PROJECT PATH AND ML IMPORT
+# ============================================================
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+
+# ============================================================
 # ML INFERENCE
 # ============================================================
 
 def run_ml_inference(reading):
     """
-    Import and run inference using exactly one aggregated
-    AS7343 reading.
+    Run ML inference using exactly one aggregated AS7343 reading.
+
+    Important:
+    - Frontend aggregates the individual sensor readings.
+    - Backend passes that single aggregated reading to ML.
+    - ML is imported as ml.src.ml_inference so relative imports work.
     """
 
-    project_root = Path(__file__).resolve().parents[3]
-
-    ml_src = project_root / "ml" / "src"
+    ml_src = PROJECT_ROOT / "ml" / "src"
 
     if not ml_src.exists():
         raise FileNotFoundError(
             f"ML source directory not found: {ml_src}"
         )
 
-    if str(ml_src) not in sys.path:
-        sys.path.insert(0, str(ml_src))
+    try:
+        from ml.src.ml_inference import authenticate_scan
 
-    from ml_inference import authenticate_scan
+    except ImportError as error:
+        raise ImportError(
+            f"Unable to import ML inference package. "
+            f"Project root: {PROJECT_ROOT}. "
+            f"Expected module: ml.src.ml_inference. "
+            f"Original error: {error}"
+        ) from error
 
     return authenticate_scan(reading)
 
@@ -73,21 +89,10 @@ def run_ml_inference(reading):
 
 def create_scan(scan: ScanCreate, db: Session):
     """
-    Save the scan and complete ML response.
+    Save the scan and complete ML result.
 
-    The existing ml_result JSON column stores:
-        - Medicine classification
-        - Classification probabilities
-        - Classification confidence
-        - Anomaly score
-        - Anomaly percentage
-        - Genuine and upper anomaly thresholds
-        - SHAP explanation
-        - Anomaly explanation
-        - Aggregated sensor reading
-        - Scan acquisition information
-
-    No new database column is required.
+    The full ML response is stored in the existing ml_result
+    JSON column. No new database column is required.
     """
 
     raw_payload = scan.model_dump(
@@ -95,19 +100,10 @@ def create_scan(scan: ScanCreate, db: Session):
         exclude_none=True,
     )
 
-    scan_data = raw_payload.get(
-        "scan_data",
-        {},
-    )
+    scan_data = raw_payload.get("scan_data", {})
+    aggregated = scan_data.get("aggregated_reading", {})
 
-    aggregated = scan_data.get(
-        "aggregated_reading",
-        {},
-    )
-
-    # --------------------------------------------------------
-    # Existing Scan model fields
-    # --------------------------------------------------------
+    payload = {}
 
     allowed_base_fields = {
         "scan_id",
@@ -132,122 +128,63 @@ def create_scan(scan: ScanCreate, db: Session):
         "anomaly_score",
     }
 
-    payload = {}
-
     for key in allowed_base_fields:
         if raw_payload.get(key) is not None:
             payload[key] = raw_payload[key]
 
-    # --------------------------------------------------------
-    # Map AS7343 sensor channels to database columns
-    # --------------------------------------------------------
-
-    for sensor_channel, database_column in (
-        AS7343_DATABASE_MAPPING.items()
-    ):
-
+    # Map AS7343 channels to database columns.
+    for sensor_channel, database_column in AS7343_DATABASE_MAPPING.items():
         value = aggregated.get(sensor_channel)
 
         if value is not None:
             payload[database_column] = float(value)
 
-    # --------------------------------------------------------
-    # Medicine information
-    # --------------------------------------------------------
+    # Medicine name.
+    payload["medicine_name"] = raw_payload.get("medicine")
 
-    payload["medicine_name"] = raw_payload.get(
-        "medicine"
-    )
-
-    # --------------------------------------------------------
-    # Classification information
-    # --------------------------------------------------------
-
+    # Classification confidence.
     payload["confidence_score"] = raw_payload.get(
         "classification_confidence"
     )
 
+    # Detailed classification and anomaly statuses.
     payload["classification_status"] = raw_payload.get(
         "classification_status"
     )
 
-    # --------------------------------------------------------
-    # Anomaly information
-    # --------------------------------------------------------
-
     payload["anomaly_status"] = raw_payload.get(
         "anomaly_status"
+    )
+
+    payload["final_status"] = raw_payload.get(
+        "final_status"
     )
 
     payload["anomaly_score"] = raw_payload.get(
         "anomaly_score"
     )
 
-    # IMPORTANT:
-    # anomaly_percentage is stored inside ml_result.
-    # It does not require a separate database column.
+    # Acquisition information.
+    payload["number_of_readings"] = scan_data.get("n_readings")
+    payload["stability_cv"] = scan_data.get("stability_cv")
 
-    # --------------------------------------------------------
-    # Final authentication status
-    # --------------------------------------------------------
-
-    payload["final_status"] = raw_payload.get(
-        "final_status"
-    )
-
-    # --------------------------------------------------------
-    # Scan acquisition information
-    # --------------------------------------------------------
-
-    payload["number_of_readings"] = scan_data.get(
-        "n_readings"
-    )
-
-    payload["stability_cv"] = scan_data.get(
-        "stability_cv"
-    )
-
-    # --------------------------------------------------------
-    # Broad classification label
-    # --------------------------------------------------------
-
-    final_status = raw_payload.get(
-        "final_status"
-    )
+    # Broad classification label.
+    final_status = raw_payload.get("final_status")
 
     if final_status == "GENUINE":
-
         payload["classification"] = "Genuine"
 
     elif final_status == "COUNTERFEIT":
-
         payload["classification"] = "Counterfeit"
 
     elif final_status == "SUSPICIOUS":
-
         payload["classification"] = "Suspicious"
 
     else:
-
-        # Do not label uncertain or insufficient-reference
-        # results as genuine or counterfeit.
         payload["classification"] = None
 
-    # --------------------------------------------------------
-    # Store the complete ML response
-    # --------------------------------------------------------
-
-    # ScanCreate now explicitly supports anomaly_percentage,
-    # genuine_threshold and counterfeit_threshold.
-    #
-    # Therefore these fields survive model_dump() and are
-    # retained in this JSON column.
-
+    # Store complete ML response.
     payload["ml_result"] = raw_payload
-
-    # --------------------------------------------------------
-    # Create database record
-    # --------------------------------------------------------
 
     new_scan = Scan(
         **payload,
@@ -257,24 +194,18 @@ def create_scan(scan: ScanCreate, db: Session):
     )
 
     try:
-
         db.add(new_scan)
-
         db.commit()
-
         db.refresh(new_scan)
 
         if new_scan.scan_id is None:
             new_scan.scan_id = new_scan.id
 
         db.commit()
-
         db.refresh(new_scan)
 
     except Exception:
-
         db.rollback()
-
         raise
 
     return new_scan
@@ -284,10 +215,7 @@ def create_scan(scan: ScanCreate, db: Session):
 # ANALYZE SCAN
 # ============================================================
 
-@router.post(
-    "/analyze",
-    status_code=201,
-)
+@router.post("/analyze", status_code=201)
 def analyze_scan(
     payload: ScanAnalysisRequest,
     db: Session = Depends(get_db),
@@ -299,97 +227,67 @@ def analyze_scan(
         "reading": {
             "F2_425": 120.0,
             "FZ_450": 150.0,
-            "F3_475": 180.0
+            "F3_475": 130.0,
+            "F4_515": 140.0,
+            "F5_550": 160.0,
+            "FY_555": 155.0,
+            "FXL_600": 145.0,
+            "F6_640": 135.0,
+            "F7_690": 125.0,
+            "NIR_855": 100.0,
+            "VIS": 200.0
         },
         "n_readings": 100
     }
 
-    The frontend has already aggregated the 100 measurements.
-
-    Only one aggregated reading is passed to ML inference.
+    The frontend has already aggregated the readings.
+    Only one aggregated row is passed to ML.
     """
 
-    # --------------------------------------------------------
-    # 1. Run ML inference
-    # --------------------------------------------------------
-
     try:
-
-        ml_result = run_ml_inference(
-            payload.reading
-        )
+        ml_result = run_ml_inference(payload.reading)
 
     except (ImportError, ModuleNotFoundError) as error:
-
         raise HTTPException(
             status_code=503,
-            detail=(
-                f"ML dependencies are unavailable: {error}"
-            ),
+            detail=f"ML dependencies or imports are unavailable: {error}",
         ) from error
 
     except FileNotFoundError as error:
-
         raise HTTPException(
             status_code=503,
-            detail=(
-                f"ML model or training files are unavailable: {error}"
-            ),
+            detail=f"ML model or training files are unavailable: {error}",
         ) from error
 
     except ValueError as error:
-
         raise HTTPException(
             status_code=422,
             detail=str(error),
         ) from error
 
     except Exception as error:
-
         raise HTTPException(
             status_code=500,
             detail=f"ML inference failed: {error}",
         ) from error
 
-    # --------------------------------------------------------
-    # 2. Attach scan acquisition information
-    # --------------------------------------------------------
-
+    # Add acquisition information to ML response.
     ml_result["scan_data"] = {
         "n_readings": payload.n_readings,
         "aggregated_reading": payload.reading,
     }
 
-    # --------------------------------------------------------
-    # 3. Validate and save complete ML result
-    # --------------------------------------------------------
-
     try:
-
-        scan = ScanCreate.model_validate(
-            ml_result
-        )
-
-        saved_scan = create_scan(
-            scan,
-            db,
-        )
+        scan = ScanCreate.model_validate(ml_result)
+        saved_scan = create_scan(scan, db)
 
     except Exception as error:
-
         db.rollback()
 
         raise HTTPException(
             status_code=500,
             detail=f"Unable to save scan: {error}",
         ) from error
-
-    # --------------------------------------------------------
-    # 4. Return result to frontend
-    # --------------------------------------------------------
-
-    # Return the original ML result so the frontend receives
-    # anomaly_percentage directly under result.
 
     return {
         "result": ml_result,
@@ -415,16 +313,10 @@ def create_scan_record(
     """
 
     try:
-
-        saved_scan = create_scan(
-            scan,
-            db,
-        )
-
+        saved_scan = create_scan(scan, db)
         return saved_scan
 
     except Exception as error:
-
         db.rollback()
 
         raise HTTPException(
@@ -437,10 +329,7 @@ def create_scan_record(
 # GET RECENT SCANS
 # ============================================================
 
-@router.get(
-    "/",
-    response_model=list[ScanResponse],
-)
+@router.get("/", response_model=list[ScanResponse])
 def get_scans(
     skip: int = 0,
     limit: int = 50,
@@ -459,10 +348,7 @@ def get_scans(
 # GET ONE SCAN
 # ============================================================
 
-@router.get(
-    "/{scan_id}",
-    response_model=ScanResponse,
-)
+@router.get("/{scan_id}", response_model=ScanResponse)
 def get_scan(
     scan_id: int,
     db: Session = Depends(get_db),
@@ -474,7 +360,6 @@ def get_scan(
     )
 
     if scan is None:
-
         raise HTTPException(
             status_code=404,
             detail="Scan not found.",

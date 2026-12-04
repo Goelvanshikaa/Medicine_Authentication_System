@@ -23,7 +23,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 # Support the module name stored in the existing joblib model
-import preprocessing
+import ml.src.preprocessing as preprocessing
 
 sys.modules["preprocessing"] = preprocessing
 

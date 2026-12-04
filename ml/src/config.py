@@ -35,7 +35,7 @@ RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 # DATASET PATHS
 # ============================================================
 DATASET_PATH = (
-    RAW_DATA_DIR / "medicine_spectral_as7343.csv"
+    RAW_DATA_DIR / "medicine_spectral.csv"
 )
 TRAIN_PATH = PROCESSED_DATA_DIR / "train.csv"
 VALIDATION_PATH = PROCESSED_DATA_DIR / "validation.csv"

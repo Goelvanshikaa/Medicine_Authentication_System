@@ -34,7 +34,7 @@ except ImportError:
 
     from data_loader import load_data
 
-    from preprocessing import (
+    from ml.src.preprocessing import (
         AS7343Preprocessor,
         SPECTRAL_CHANNELS,
         WAVELENGTHS,

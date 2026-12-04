@@ -7,22 +7,26 @@ Frontend:
     Calculates channel-wise median.
     Sends one aggregated row to the backend.
 
-This module:
+ML:
     1. Classifies the medicine.
-    2. Calculates a medicine-specific Mahalanobis anomaly score.
+    2. Calculates medicine-specific Mahalanobis anomaly score.
     3. Converts the score into a normalized 0-100 anomaly index.
     4. Generates SHAP explanations for classification only.
 
-IMPORTANT:
-    SHAP explains classifier probabilities.
-    SHAP does NOT explain the Mahalanobis anomaly score.
+ANOMALY MODEL:
+    Version: 3.0
+    Training unit: physical_sample_median
+    Calibration unit: physical_sample_leave_one_out
+    Scoring method: leave_one_physical_sample_out
 
-    anomaly_percentage is an anomaly index, NOT the probability
-    that a medicine is counterfeit.
+IMPORTANT:
+    anomaly_percentage is an anomaly index, NOT counterfeit probability.
+    SHAP explains classifier probabilities, NOT Mahalanobis scores.
 """
 
-from pathlib import Path
+import sys
 import logging
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -30,34 +34,37 @@ import pandas as pd
 
 
 # ============================================================
+# SUPPORT LEGACY CLASSIFIER PICKLE IMPORTS
+# ============================================================
+
+# Project structure:
+# Medicine_Authentication_System/
+#   ml/
+#     src/
+#       ml_inference.py
+
+ML_PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+
+# Allows older joblib files referencing src.* to resolve.
+if str(ML_PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(ML_PACKAGE_ROOT))
+
+
+# ============================================================
 # IMPORT CONFIGURATION
 # ============================================================
 
-try:
-    from .config import (
-        CHANNELS,
-        CLASSIFIER_PATH,
-        MODEL_DIR,
-        TRAIN_PATH,
-        CLASSIFIER_CONFIDENCE_THRESHOLD,
-        CLASSIFICATION_LOW_THRESHOLD,
-        CLASSIFICATION_HIGH_THRESHOLD,
-        GENUINE,
-        SUSPICIOUS,
-    )
-
-except ImportError:
-    from config import (
-        CHANNELS,
-        CLASSIFIER_PATH,
-        MODEL_DIR,
-        TRAIN_PATH,
-        CLASSIFIER_CONFIDENCE_THRESHOLD,
-        CLASSIFICATION_LOW_THRESHOLD,
-        CLASSIFICATION_HIGH_THRESHOLD,
-        GENUINE,
-        SUSPICIOUS,
-    )
+from .config import (
+    CHANNELS,
+    CLASSIFIER_PATH,
+    MODEL_DIR,
+    TRAIN_PATH,
+    CLASSIFIER_CONFIDENCE_THRESHOLD,
+    CLASSIFICATION_LOW_THRESHOLD,
+    CLASSIFICATION_HIGH_THRESHOLD,
+    GENUINE,
+    SUSPICIOUS,
+)
 
 
 # ============================================================
@@ -69,23 +76,25 @@ logger = logging.getLogger(__name__)
 MODEL_DIR = Path(MODEL_DIR)
 TRAIN_PATH = Path(TRAIN_PATH)
 
-ANOMALY_MODEL_PATH = (
-    MODEL_DIR / "anomaly_model.joblib"
-)
-
-ANOMALY_THRESHOLD_PATH = (
-    MODEL_DIR / "anomaly_thresholds.joblib"
-)
+ANOMALY_MODEL_PATH = MODEL_DIR / "anomaly_model.joblib"
+ANOMALY_THRESHOLD_PATH = MODEL_DIR / "anomaly_thresholds.joblib"
 
 SHAP_BACKGROUND_SIZE = 30
 SHAP_TOP_CHANNELS = 5
 
-EXPECTED_ANOMALY_VERSION = "3.0"
+# Version 3.0: physical-sample median approach
+EXPECTED_ANOMALY_VERSION = "4.0"
 
-EXPECTED_ANOMALY_TRAINING_UNIT = "physical_sample_median"
+EXPECTED_ANOMALY_TRAINING_UNIT = (
+    "physical_sample_median"
+)
 
 EXPECTED_ANOMALY_CALIBRATION_UNIT = (
     "physical_sample_leave_one_out"
+)
+
+EXPECTED_ANOMALY_SCORING_METHOD = (
+    "leave_one_physical_sample_out"
 )
 
 
@@ -94,11 +103,8 @@ EXPECTED_ANOMALY_CALIBRATION_UNIT = (
 # ============================================================
 
 _classifier = None
-
 _anomaly_package = None
-
 _anomaly_thresholds = None
-
 _shap_background = None
 
 
@@ -108,21 +114,14 @@ _shap_background = None
 
 def load_models(force_reload=False):
     """
-    Load classifier, anomaly model and anomaly thresholds.
+    Load classifier, anomaly model and threshold package.
 
-    Returns:
-        classifier
-        anomaly_package
-        anomaly_threshold_package
+    Validates compatibility with anomaly model version 3.0.
     """
 
     global _classifier
     global _anomaly_package
     global _anomaly_thresholds
-
-    # --------------------------------------------------------
-    # Return cached models
-    # --------------------------------------------------------
 
     if (
         not force_reload
@@ -130,16 +129,11 @@ def load_models(force_reload=False):
         and _anomaly_package is not None
         and _anomaly_thresholds is not None
     ):
-
         return (
             _classifier,
             _anomaly_package,
             _anomaly_thresholds,
         )
-
-    # --------------------------------------------------------
-    # Validate model files
-    # --------------------------------------------------------
 
     paths = {
         "Classifier": Path(CLASSIFIER_PATH),
@@ -152,17 +146,15 @@ def load_models(force_reload=False):
         if not path.exists():
 
             raise FileNotFoundError(
-                f"{name} not found:\n{path}\n\n"
+                f"{name} not found: {path}. "
                 "Train and calibrate the models first."
             )
 
     # --------------------------------------------------------
-    # Load models
+    # Load saved models
     # --------------------------------------------------------
 
-    _classifier = joblib.load(
-        CLASSIFIER_PATH
-    )
+    _classifier = joblib.load(CLASSIFIER_PATH)
 
     _anomaly_package = joblib.load(
         ANOMALY_MODEL_PATH
@@ -183,7 +175,7 @@ def load_models(force_reload=False):
         )
 
     # --------------------------------------------------------
-    # Validate anomaly model
+    # Validate anomaly package structure
     # --------------------------------------------------------
 
     required_keys = [
@@ -199,17 +191,19 @@ def load_models(force_reload=False):
     ]
 
     missing = [
-        key
-        for key in required_keys
+        key for key in required_keys
         if key not in _anomaly_package
     ]
 
     if missing:
 
         raise ValueError(
-            f"Anomaly model is missing keys: {missing}. "
-            "Rerun anomaly_training.py."
+            f"Anomaly model is missing keys: {missing}"
         )
+
+    # --------------------------------------------------------
+    # Validate sensor
+    # --------------------------------------------------------
 
     if _anomaly_package["sensor"] != "AS7343":
 
@@ -217,17 +211,24 @@ def load_models(force_reload=False):
             "Loaded anomaly model is not an AS7343 model."
         )
 
+    # --------------------------------------------------------
+    # Validate version
+    # --------------------------------------------------------
+
     if (
-        _anomaly_package["version"]
+        str(_anomaly_package["version"])
         != EXPECTED_ANOMALY_VERSION
     ):
 
         raise ValueError(
             "Incompatible anomaly model version. "
             f"Expected {EXPECTED_ANOMALY_VERSION}, "
-            f"received {_anomaly_package['version']}. "
-            "Rerun anomaly_training.py."
+            f"received {_anomaly_package['version']}."
         )
+
+    # --------------------------------------------------------
+    # Validate training unit
+    # --------------------------------------------------------
 
     if (
         _anomaly_package["training_unit"]
@@ -235,9 +236,14 @@ def load_models(force_reload=False):
     ):
 
         raise ValueError(
-            "Anomaly model was not trained using "
-            "physical-sample median spectra."
+            "Incompatible anomaly training unit. "
+            f"Expected {EXPECTED_ANOMALY_TRAINING_UNIT}, "
+            f"received {_anomaly_package['training_unit']}."
         )
+
+    # --------------------------------------------------------
+    # Validate calibration unit
+    # --------------------------------------------------------
 
     if (
         _anomaly_package["calibration_unit"]
@@ -245,8 +251,29 @@ def load_models(force_reload=False):
     ):
 
         raise ValueError(
-            "Anomaly model does not contain the expected "
-            "leave-one-physical-sample-out calibration scores."
+            "Incompatible anomaly calibration unit. "
+            f"Expected {EXPECTED_ANOMALY_CALIBRATION_UNIT}, "
+            f"received {_anomaly_package['calibration_unit']}."
+        )
+
+    # --------------------------------------------------------
+    # Validate scoring method when available
+    # --------------------------------------------------------
+
+    model_scoring_method = _anomaly_package.get(
+        "scoring_method"
+    )
+
+    if (
+        model_scoring_method is not None
+        and model_scoring_method
+        != EXPECTED_ANOMALY_SCORING_METHOD
+    ):
+
+        raise ValueError(
+            "Incompatible anomaly scoring method. "
+            f"Expected {EXPECTED_ANOMALY_SCORING_METHOD}, "
+            f"received {model_scoring_method}."
         )
 
     # --------------------------------------------------------
@@ -259,48 +286,103 @@ def load_models(force_reload=False):
             "Invalid anomaly threshold package."
         )
 
-    if "profiles" not in _anomaly_thresholds:
+    threshold_required_keys = [
+        "version",
+        "sensor",
+        "training_unit",
+        "calibration_unit",
+        "profiles",
+    ]
+
+    missing = [
+        key for key in threshold_required_keys
+        if key not in _anomaly_thresholds
+    ]
+
+    if missing:
 
         raise ValueError(
-            "Invalid threshold package. "
-            "Expected a 'profiles' dictionary."
+            f"Threshold package is missing keys: {missing}"
         )
 
+    # --------------------------------------------------------
+    # Validate threshold version
+    # --------------------------------------------------------
+
     if (
-        _anomaly_thresholds.get("version")
+        str(_anomaly_thresholds["version"])
         != EXPECTED_ANOMALY_VERSION
     ):
 
         raise ValueError(
             "Anomaly threshold version mismatch. "
-            "Run anomaly_calibration.py again."
+            f"Expected {EXPECTED_ANOMALY_VERSION}, "
+            f"received {_anomaly_thresholds['version']}."
         )
 
-    if (
-        _anomaly_thresholds.get("sensor")
-        != "AS7343"
-    ):
+    # --------------------------------------------------------
+    # Validate threshold sensor
+    # --------------------------------------------------------
+
+    if _anomaly_thresholds["sensor"] != "AS7343":
 
         raise ValueError(
-            "Threshold package is not for the AS7343 sensor."
+            "Threshold package is not for AS7343."
         )
 
+    # --------------------------------------------------------
+    # Validate threshold training unit
+    # --------------------------------------------------------
+
     if (
-        _anomaly_thresholds.get("training_unit")
+        _anomaly_thresholds["training_unit"]
         != EXPECTED_ANOMALY_TRAINING_UNIT
     ):
 
         raise ValueError(
-            "Threshold package uses an incompatible training unit."
+            "Threshold package has an incompatible training unit."
         )
 
+    # --------------------------------------------------------
+    # Validate threshold calibration unit
+    # --------------------------------------------------------
+
     if (
-        _anomaly_thresholds.get("calibration_unit")
+        _anomaly_thresholds["calibration_unit"]
         != EXPECTED_ANOMALY_CALIBRATION_UNIT
     ):
 
         raise ValueError(
-            "Threshold package uses an incompatible calibration unit."
+            "Threshold package has an incompatible calibration unit."
+        )
+
+    # --------------------------------------------------------
+    # Validate threshold scoring method when available
+    # --------------------------------------------------------
+
+    threshold_scoring_method = (
+        _anomaly_thresholds.get("scoring_method")
+    )
+
+    if (
+        threshold_scoring_method is not None
+        and threshold_scoring_method
+        != EXPECTED_ANOMALY_SCORING_METHOD
+    ):
+
+        raise ValueError(
+            "Threshold package has an incompatible scoring method. "
+            f"Expected {EXPECTED_ANOMALY_SCORING_METHOD}, "
+            f"received {threshold_scoring_method}."
+        )
+
+    if not isinstance(
+        _anomaly_thresholds["profiles"],
+        dict,
+    ):
+
+        raise ValueError(
+            "Threshold profiles must be a dictionary."
         )
 
     # --------------------------------------------------------
@@ -333,22 +415,53 @@ def load_models(force_reload=False):
             "Anomaly model contains no engineered features."
         )
 
-    for medicine, profile in _anomaly_package[
-        "medicine_profiles"
-    ].items():
+    # --------------------------------------------------------
+    # Validate medicine profiles
+    # --------------------------------------------------------
 
-        if list(profile["feature_names"]) != saved_feature_names:
+    profiles = _anomaly_package["medicine_profiles"]
+
+    if not profiles:
+
+        raise ValueError(
+            "Anomaly model contains no medicine profiles."
+        )
+
+    for medicine, profile in profiles.items():
+
+        required_profile_keys = [
+            "scaler",
+            "covariance",
+            "feature_names",
+        ]
+
+        missing_profile_keys = [
+            key for key in required_profile_keys
+            if key not in profile
+        ]
+
+        if missing_profile_keys:
+
+            raise ValueError(
+                f"Medicine profile {medicine} is missing: "
+                f"{missing_profile_keys}"
+            )
+
+        if (
+            list(profile["feature_names"])
+            != saved_feature_names
+        ):
 
             raise ValueError(
                 f"Feature mismatch in anomaly profile: {medicine}"
             )
 
     # --------------------------------------------------------
-    # Validate medicine profiles
+    # Check missing thresholds
     # --------------------------------------------------------
 
     model_medicines = set(
-        _anomaly_package["medicine_profiles"].keys()
+        profiles.keys()
     )
 
     threshold_medicines = set(
@@ -361,19 +474,37 @@ def load_models(force_reload=False):
 
     if missing_thresholds:
 
-        raise ValueError(
-            "Missing calibrated thresholds for medicines: "
-            f"{sorted(missing_thresholds)}. "
-            "Rerun anomaly_calibration.py."
+        logger.warning(
+            "Missing calibrated thresholds for medicines: %s",
+            sorted(missing_thresholds),
         )
 
+    # --------------------------------------------------------
+    # Successful loading logs
+    # --------------------------------------------------------
+
     logger.info(
-        "AS7343 classifier, anomaly model and thresholds loaded."
+        "AS7343 classifier and anomaly models loaded."
     )
 
     logger.info(
         "Anomaly model version: %s",
-        EXPECTED_ANOMALY_VERSION,
+        _anomaly_package["version"],
+    )
+
+    logger.info(
+        "Training unit: %s",
+        _anomaly_package["training_unit"],
+    )
+
+    logger.info(
+        "Calibration unit: %s",
+        _anomaly_package["calibration_unit"],
+    )
+
+    logger.info(
+        "Scoring method: %s",
+        model_scoring_method or "Not specified",
     )
 
     logger.info(
@@ -394,9 +525,7 @@ def load_models(force_reload=False):
 
 def prepare_aggregated_reading(reading):
     """
-    Convert exactly one aggregated reading into a DataFrame.
-
-    Multirow inputs are rejected deliberately.
+    Accept exactly one aggregated reading.
     """
 
     if isinstance(reading, pd.DataFrame):
@@ -423,8 +552,7 @@ def prepare_aggregated_reading(reading):
         if array.ndim != 1:
 
             raise ValueError(
-                "Expected one aggregated reading, "
-                "not multiple measurements."
+                "Expected one aggregated reading, not multiple readings."
             )
 
         if len(array) != len(CHANNELS):
@@ -439,13 +567,8 @@ def prepare_aggregated_reading(reading):
             columns=CHANNELS,
         )
 
-    # --------------------------------------------------------
-    # Validate channels
-    # --------------------------------------------------------
-
     missing = [
-        channel
-        for channel in CHANNELS
+        channel for channel in CHANNELS
         if channel not in df.columns
     ]
 
@@ -457,10 +580,6 @@ def prepare_aggregated_reading(reading):
 
     df = df[CHANNELS].copy()
 
-    # --------------------------------------------------------
-    # Validate numeric values
-    # --------------------------------------------------------
-
     for channel in CHANNELS:
 
         df[channel] = pd.to_numeric(
@@ -468,12 +587,14 @@ def prepare_aggregated_reading(reading):
             errors="coerce",
         )
 
-    values = df.to_numpy(dtype=float)
+    values = df.to_numpy(
+        dtype=float
+    )
 
     if not np.isfinite(values).all():
 
         raise ValueError(
-            "Aggregated reading contains missing, non-numeric, "
+            "Aggregated reading contains missing, non-numeric "
             "or infinite values."
         )
 
@@ -486,8 +607,7 @@ def prepare_aggregated_reading(reading):
     if np.any(values.sum(axis=1) <= 0):
 
         raise ValueError(
-            "Aggregated reading must have positive total "
-            "spectral intensity."
+            "Aggregated reading must have positive total intensity."
         )
 
     return df
@@ -498,9 +618,6 @@ def prepare_aggregated_reading(reading):
 # ============================================================
 
 def classify_reading(df, classifier):
-    """
-    Predict medicine and classification confidence.
-    """
 
     probabilities = classifier.predict_proba(
         df[CHANNELS]
@@ -530,10 +647,6 @@ def classify_reading(df, classifier):
         )
     }
 
-    # --------------------------------------------------------
-    # Confidence interpretation
-    # --------------------------------------------------------
-
     if confidence >= CLASSIFICATION_HIGH_THRESHOLD:
 
         classification_status = "HIGH_CONFIDENCE"
@@ -552,15 +665,10 @@ def classify_reading(df, classifier):
 
     return {
         "medicine": medicine,
-
         "classification_confidence": confidence,
-
         "classification_status": classification_status,
-
         "classification_accepted": bool(accepted),
-
         "classification_probabilities": probability_dict,
-
         "predicted_class_index": best_index,
     }
 
@@ -570,10 +678,6 @@ def classify_reading(df, classifier):
 # ============================================================
 
 def load_shap_background():
-    """
-    Load training data and construct physical-sample-level
-    median rows for SHAP background data.
-    """
 
     global _shap_background
 
@@ -592,8 +696,7 @@ def load_shap_background():
     )
 
     missing = [
-        channel
-        for channel in CHANNELS
+        channel for channel in CHANNELS
         if channel not in training_df.columns
     ]
 
@@ -602,10 +705,6 @@ def load_shap_background():
         raise ValueError(
             f"Training data is missing SHAP channels: {missing}"
         )
-
-    # --------------------------------------------------------
-    # Aggregate by medicine + sample_id
-    # --------------------------------------------------------
 
     if (
         "sample_id" in training_df.columns
@@ -623,7 +722,9 @@ def load_shap_background():
     elif "sample_id" in training_df.columns:
 
         background = (
-            training_df.groupby("sample_id")[CHANNELS]
+            training_df.groupby(
+                "sample_id"
+            )[CHANNELS]
             .median()
             .reset_index(drop=True)
         )
@@ -635,12 +736,17 @@ def load_shap_background():
             "Using individual training rows."
         )
 
-        background = training_df[CHANNELS].copy()
+        background = training_df[
+            CHANNELS
+        ].copy()
 
-    background = background.replace(
-        [np.inf, -np.inf],
-        np.nan,
-    ).dropna()
+    background = (
+        background.replace(
+            [np.inf, -np.inf],
+            np.nan,
+        )
+        .dropna()
+    )
 
     if background.empty:
 
@@ -665,7 +771,7 @@ def load_shap_background():
 
 
 # ============================================================
-# PER-SCAN SHAP EXPLANATION
+# SHAP EXPLANATION
 # ============================================================
 
 def explain_classification_with_shap(
@@ -674,15 +780,6 @@ def explain_classification_with_shap(
     predicted_class_index,
     predicted_medicine,
 ):
-    """
-    Explain the predicted medicine probability.
-
-    Positive SHAP value:
-        Pushes predicted medicine probability upward.
-
-    Negative SHAP value:
-        Pushes predicted medicine probability downward.
-    """
 
     try:
 
@@ -719,7 +816,6 @@ def explain_classification_with_shap(
 
         if values.ndim == 3:
 
-            # samples x features x classes
             shap_values = values[
                 0,
                 :,
@@ -728,7 +824,6 @@ def explain_classification_with_shap(
 
         elif values.ndim == 2:
 
-            # samples x features
             shap_values = values[0]
 
         else:
@@ -753,19 +848,13 @@ def explain_classification_with_shap(
             value = float(value)
 
             channel_results.append({
-
                 "channel": channel,
-
                 "shap_value": value,
-
                 "contribution": (
-                    "positive"
-                    if value > 0
-                    else "negative"
-                    if value < 0
+                    "positive" if value > 0
+                    else "negative" if value < 0
                     else "neutral"
                 ),
-
                 "importance": abs(value),
             })
 
@@ -802,15 +891,10 @@ def explain_classification_with_shap(
 
         return {
             "method": "SHAP",
-
             "explains": "medicine_classification",
-
             "predicted_medicine": predicted_medicine,
-
             "status": "AVAILABLE",
-
             "top_channels": top_channels,
-
         }, summary
 
     except Exception as error:
@@ -820,19 +904,12 @@ def explain_classification_with_shap(
         )
 
         return {
-
             "method": "SHAP",
-
             "explains": "medicine_classification",
-
             "predicted_medicine": predicted_medicine,
-
             "status": "UNAVAILABLE",
-
             "reason": str(error),
-
             "top_channels": [],
-
         }, (
             "SHAP explanation is unavailable for this scan. "
             "The medicine prediction was still generated."
@@ -848,16 +925,6 @@ def calculate_anomaly_score(
     medicine,
     anomaly_package,
 ):
-    """
-    Calculate medicine-specific squared Mahalanobis distance.
-
-    Input:
-        Exactly one aggregated raw AS7343 reading.
-
-    Processing:
-        Same saved preprocessor, imputer and medicine profile
-        fitted during anomaly training.
-    """
 
     profiles = anomaly_package[
         "medicine_profiles"
@@ -912,7 +979,7 @@ def calculate_anomaly_score(
     ].transform(features)
 
     # --------------------------------------------------------
-    # Mahalanobis distance
+    # Squared Mahalanobis distance
     # --------------------------------------------------------
 
     scores = profile[
@@ -944,102 +1011,43 @@ def interpret_anomaly(
     counterfeit_threshold,
 ):
     """
-    Convert squared Mahalanobis distance into a normalized
-    0-100 anomaly index.
+    Interpret the squared Mahalanobis distance using three zones.
 
-    IMPORTANT:
-        This is NOT counterfeit probability.
-
-    Formula:
-
-        anomaly_index =
-            ((score - genuine_threshold)
-            / (upper_threshold - genuine_threshold)) * 100
-
-    Result is clipped between 0 and 100.
+    genuine_threshold: conservative upper envelope of genuine references.
+    counterfeit_threshold: compatibility name for the high-deviation
+        boundary. It is NOT a validated counterfeit threshold.
     """
-
-    score = float(
-        anomaly_score
-    )
-
-    genuine = float(
-        genuine_threshold
-    )
-
-    upper = float(
-        counterfeit_threshold
-    )
+    score = float(anomaly_score)
+    genuine = float(genuine_threshold)
+    high_deviation = float(counterfeit_threshold)
 
     if not np.isfinite(score):
-
-        raise ValueError(
-            "Anomaly score is not finite."
-        )
+        raise ValueError("Anomaly score is not finite.")
 
     if (
         not np.isfinite(genuine)
-        or not np.isfinite(upper)
+        or not np.isfinite(high_deviation)
+        or genuine < 0
+        or high_deviation <= genuine
     ):
-
-        raise ValueError(
-            "Anomaly thresholds are not finite."
-        )
-
-    if upper <= genuine:
-
-        raise ValueError(
-            "Upper anomaly threshold must be greater "
-            "than the genuine threshold."
-        )
-
-    # --------------------------------------------------------
-    # Calculate anomaly index
-    # --------------------------------------------------------
+        raise ValueError("Anomaly thresholds are invalid.")
 
     anomaly_percentage = float(
-        np.clip(
-            (
-                (score - genuine)
-                / (upper - genuine)
-            ) * 100.0,
-            0.0,
-            100.0,
-        )
+        np.clip((score / high_deviation) * 100.0, 0.0, 100.0)
     )
 
-    # --------------------------------------------------------
-    # Determine anomaly status
-    # --------------------------------------------------------
-
     if score <= genuine:
-
-        anomaly_status = (
-            "WITHIN_GENUINE_REFERENCE_RANGE"
-        )
-
-    elif score <= upper:
-
-        anomaly_status = (
-            "ABOVE_GENUINE_REFERENCE_RANGE"
-        )
-
+        anomaly_status = "WITHIN_GENUINE_REFERENCE_RANGE"
+    elif score <= high_deviation:
+        anomaly_status = "REVIEW_REQUIRED"
     else:
-
-        anomaly_status = (
-            "EXTREME_ANOMALY"
-        )
+        anomaly_status = "HIGH_DEVIATION"
 
     return {
-
         "anomaly_score": score,
-
         "anomaly_percentage": anomaly_percentage,
-
         "genuine_threshold": genuine,
-
-        "counterfeit_threshold": upper,
-
+        "counterfeit_threshold": high_deviation,
         "anomaly_status": anomaly_status,
     }
 
@@ -1052,14 +1060,12 @@ def build_explanation(
     classification,
     anomaly,
 ):
-    """
-    Generate a readable explanation of the result.
-    """
 
     explanation = [
-
-        f"Predicted medicine: {classification['medicine']}.",
-
+        (
+            f"Predicted medicine: "
+            f"{classification['medicine']}."
+        ),
         (
             "Classification confidence: "
             f"{classification['classification_confidence']:.2%}."
@@ -1073,7 +1079,9 @@ def build_explanation(
             "acceptance threshold."
         )
 
-    status = anomaly["anomaly_status"]
+    status = anomaly[
+        "anomaly_status"
+    ]
 
     if status == "WITHIN_GENUINE_REFERENCE_RANGE":
 
@@ -1109,39 +1117,21 @@ def build_explanation(
 def authenticate_scan(reading):
     """
     Authenticate exactly ONE aggregated AS7343 reading.
-
-    Returns:
-        Medicine classification
-        Classification confidence
-        Anomaly score
-        Anomaly index (0-100)
-        Anomaly thresholds
-        SHAP classification explanation
-        Final authentication status
     """
 
-    # --------------------------------------------------------
     # 1. Load models
-    # --------------------------------------------------------
-
     (
         classifier,
         anomaly_package,
         threshold_package,
     ) = load_models()
 
-    # --------------------------------------------------------
-    # 2. Validate one aggregated reading
-    # --------------------------------------------------------
-
+    # 2. Validate aggregated reading
     df = prepare_aggregated_reading(
         reading
     )
 
-    # --------------------------------------------------------
     # 3. Classify medicine
-    # --------------------------------------------------------
-
     classification = classify_reading(
         df,
         classifier,
@@ -1151,40 +1141,19 @@ def authenticate_scan(reading):
         "medicine"
     ]
 
-    # --------------------------------------------------------
     # 4. Calculate anomaly score
-    # --------------------------------------------------------
-
     anomaly_score = calculate_anomaly_score(
         df=df,
         medicine=medicine,
         anomaly_package=anomaly_package,
     )
 
-    # --------------------------------------------------------
-    # 5. Retrieve thresholds for predicted medicine
-    # --------------------------------------------------------
-
-    # This is the important correction for your Pylance error.
-    #
-    # threshold_package is the complete loaded calibration package.
-    # threshold_package["profiles"] contains all medicine thresholds.
-    #
-    # medicine_thresholds contains only the current medicine's
-    # calibrated thresholds.
-
-    threshold_profiles = threshold_package[
+    # 5. Retrieve thresholds
+    medicine_thresholds = threshold_package[
         "profiles"
-    ]
+    ].get(medicine)
 
-    medicine_thresholds = threshold_profiles.get(
-        medicine
-    )
-
-    # --------------------------------------------------------
     # 6. Interpret anomaly score
-    # --------------------------------------------------------
-
     if (
         anomaly_score is None
         or medicine_thresholds is None
@@ -1193,45 +1162,43 @@ def authenticate_scan(reading):
         if anomaly_score is not None:
 
             logger.warning(
-                "No calibrated thresholds found for medicine: %s",
+                "No calibrated thresholds for medicine: %s",
                 medicine,
             )
 
         anomaly = {
-
-            "anomaly_status": (
-                "INSUFFICIENT_REFERENCE_DATA"
-            ),
-
+            "anomaly_status": "INSUFFICIENT_REFERENCE_DATA",
             "anomaly_score": anomaly_score,
-
             "anomaly_percentage": None,
-
             "genuine_threshold": None,
-
             "counterfeit_threshold": None,
         }
 
     else:
 
+        if (
+            "genuine_threshold" not in medicine_thresholds
+            or "counterfeit_threshold" not in medicine_thresholds
+        ):
+
+            raise ValueError(
+                f"Incomplete threshold profile for medicine: {medicine}"
+            )
+
         anomaly = interpret_anomaly(
-
             anomaly_score=anomaly_score,
-
             genuine_threshold=medicine_thresholds[
                 "genuine_threshold"
             ],
-
             counterfeit_threshold=medicine_thresholds[
                 "counterfeit_threshold"
             ],
         )
 
-    # --------------------------------------------------------
     # 7. Determine final status
-    # --------------------------------------------------------
-
-    if not classification["classification_accepted"]:
+    if not classification[
+        "classification_accepted"
+    ]:
 
         final_status = "UNCERTAIN"
 
@@ -1249,48 +1216,38 @@ def authenticate_scan(reading):
 
         final_status = "INSUFFICIENT_REFERENCE_DATA"
 
-    else:
+    elif anomaly["anomaly_status"] == "REVIEW_REQUIRED":
+
+        final_status = "REVIEW_REQUIRED"
+
+    elif anomaly["anomaly_status"] == "HIGH_DEVIATION":
 
         final_status = SUSPICIOUS
 
-    # --------------------------------------------------------
-    # 8. Generate SHAP explanation
-    # --------------------------------------------------------
+    else:
 
+        final_status = "REVIEW_REQUIRED"
+
+    # 8. Generate SHAP explanation
     shap_explanation, shap_summary = (
         explain_classification_with_shap(
-
             df=df,
-
             classifier=classifier,
-
             predicted_class_index=classification[
                 "predicted_class_index"
             ],
-
             predicted_medicine=medicine,
         )
     )
 
-    # --------------------------------------------------------
     # 9. Generate narrative
-    # --------------------------------------------------------
-
     narrative = build_explanation(
         classification,
         anomaly,
     )
 
-    # --------------------------------------------------------
-    # 10. Return authentication result
-    # --------------------------------------------------------
-
+    # 10. Return JSON-compatible result
     return {
-
-        # ----------------------------------------------------
-        # Medicine classification
-        # ----------------------------------------------------
-
         "medicine": medicine,
 
         "classification_confidence": classification[
@@ -1308,10 +1265,6 @@ def authenticate_scan(reading):
         "classification_probabilities": classification[
             "classification_probabilities"
         ],
-
-        # ----------------------------------------------------
-        # Anomaly detection
-        # ----------------------------------------------------
 
         "anomaly_status": anomaly[
             "anomaly_status"
@@ -1333,18 +1286,13 @@ def authenticate_scan(reading):
             "counterfeit_threshold"
         ],
 
-        # ----------------------------------------------------
-        # Final authentication
-        # ----------------------------------------------------
+        "review_threshold": anomaly[
+            "counterfeit_threshold"
+        ],
 
         "final_status": final_status,
 
-        # ----------------------------------------------------
-        # Explainability
-        # ----------------------------------------------------
-
         "explainability": {
-
             "summary": shap_summary,
 
             "narrative": narrative,
@@ -1352,25 +1300,18 @@ def authenticate_scan(reading):
             "classification": shap_explanation,
 
             "anomaly": {
-
                 "method": "Mahalanobis distance",
-
                 "explains": "distance_from_genuine_reference",
-
                 "status": "NOT_EXPLAINED_BY_SHAP",
-
-                "anomaly_percentage_type": "NORMALIZED_ANOMALY_INDEX",
-
+                "anomaly_percentage_type": (
+                    "NORMALIZED_ANOMALY_INDEX"
+                ),
                 "interpretation": (
                     "The anomaly index is a normalized reference "
                     "distance, not a counterfeit probability."
                 ),
             },
         },
-
-        # ----------------------------------------------------
-        # Input metadata
-        # ----------------------------------------------------
 
         "input_type": "single_aggregated_reading",
     }
@@ -1381,6 +1322,10 @@ def authenticate_scan(reading):
 # ============================================================
 
 if __name__ == "__main__":
+
+    logging.basicConfig(
+        level=logging.INFO
+    )
 
     example_reading = {
         channel: 500.0
@@ -1399,13 +1344,8 @@ if __name__ == "__main__":
             pd.Series(result).to_string()
         )
 
-    except Exception as error:
+    except Exception:
 
         logger.exception(
             "Inference test failed."
-        )
-
-        print(
-            "\nInference test failed:",
-            str(error),
         )

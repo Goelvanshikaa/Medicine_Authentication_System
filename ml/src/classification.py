@@ -48,7 +48,7 @@ except ImportError:
         MODEL_DIR,
         RESULTS_DIR,
     )
-    from preprocessing import AS7343Preprocessor
+    from ml.src.preprocessing import AS7343Preprocessor
 
 
 # ============================================================
