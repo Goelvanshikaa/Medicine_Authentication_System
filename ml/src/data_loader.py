@@ -1,23 +1,18 @@
+
 import pandas as pd
 import numpy as np
 from pathlib import Path
 
-try:
-    from .config import (
-        DATASET_PATH,
-        SENSOR_CHANNELS,
-        READINGS_PER_SCAN,
-        TARGET,
-        GROUP,
-    )
-except ImportError:
-    from config import (
-        DATASET_PATH,
-        SENSOR_CHANNELS,
-        READINGS_PER_SCAN,
-        TARGET,
-        GROUP,
-    )
+from .config import (
+    DATA_DIR,
+    CHANNELS,
+    READINGS_PER_SCAN,
+    TARGET,
+    GROUP,
+)
+
+# Raw dataset location
+RAW_DATASET_PATH = DATA_DIR / "raw" / "medicine_spectral_as7343.csv"
 
 
 def load_data(path=None):
@@ -25,12 +20,13 @@ def load_data(path=None):
     Load and validate the AS7343 medicine spectral dataset.
 
     Expected dataset:
-    - 13 AS7343 sensor channels
+    - 11 AS7343 sensor channels (as defined in config.py)
     - 100 measurements per physical sample
-    - Medicine label for each sample
+    - Medicine label for each measurement
+    - Unique measurement_id within each physical sample
     """
 
-    file_path = Path(path) if path else Path(DATASET_PATH)
+    file_path = Path(path) if path else RAW_DATASET_PATH
 
     # Check whether dataset exists
     if not file_path.exists():
@@ -52,7 +48,7 @@ def load_data(path=None):
         "manufacturer",
         "measurement_id",
         "millis",
-        *SENSOR_CHANNELS,
+        *CHANNELS,
     ]
 
     missing_columns = [
@@ -71,20 +67,33 @@ def load_data(path=None):
             "Missing sample_id or medicine values found."
         )
 
+    # Check metadata columns
+    metadata_columns = [
+        "batch_id",
+        "manufacturer",
+        "measurement_id",
+        "millis",
+    ]
+
+    if df[metadata_columns].isnull().any().any():
+        raise ValueError(
+            "Missing values found in metadata columns."
+        )
+
     # Convert sensor readings to numeric
-    df[SENSOR_CHANNELS] = df[SENSOR_CHANNELS].apply(
+    df[CHANNELS] = df[CHANNELS].apply(
         pd.to_numeric,
         errors="coerce"
     )
 
     # Check missing or non-numeric sensor readings
-    if df[SENSOR_CHANNELS].isnull().any().any():
+    if df[CHANNELS].isnull().any().any():
         raise ValueError(
             "Missing or non-numeric sensor readings found."
         )
 
     # Check infinite values
-    if not np.isfinite(df[SENSOR_CHANNELS].to_numpy()).all():
+    if not np.isfinite(df[CHANNELS].to_numpy()).all():
         raise ValueError(
             "Infinite sensor values found."
         )
@@ -93,11 +102,16 @@ def load_data(path=None):
     labels_per_sample = df.groupby(GROUP)[TARGET].nunique()
 
     if (labels_per_sample > 1).any():
+        invalid_samples = labels_per_sample[
+            labels_per_sample > 1
+        ].index.tolist()
+
         raise ValueError(
-            "A sample_id has multiple medicine labels."
+            f"A sample_id has multiple medicine labels: "
+            f"{invalid_samples}"
         )
 
-    # Check number of measurements per sample
+    # Check number of measurements per physical sample
     readings_per_sample = df.groupby(GROUP).size()
 
     invalid_samples = readings_per_sample[
@@ -130,6 +144,9 @@ def load_data(path=None):
         .value_counts()
     )
 
+    print("\nSensor channels:")
+    print(CHANNELS)
+
     return df
 
 
@@ -140,5 +157,5 @@ if __name__ == "__main__":
     print("\nFirst five rows:")
     print(df.head())
 
-    print("\nSensor channels:")
-    print(df[SENSOR_CHANNELS].head())
+    print("\nSensor readings:")
+    print(df[CHANNELS].head())

@@ -1,0 +1,113 @@
+{
+    "test_accuracy": 0.8,
+    "test_macro_f1": 0.7333333333333333,
+    "classification_report": {
+        "Aciloc150": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
+        },
+        "Dolonex": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
+        },
+        "Domperidone": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
+        },
+        "Etoricoxib": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 1.0
+        },
+        "Montelukast": {
+            "precision": 0.5,
+            "recall": 1.0,
+            "f1-score": 0.6666666666666666,
+            "support": 1.0
+        },
+        "accuracy": 0.8,
+        "macro avg": {
+            "precision": 0.7,
+            "recall": 0.8,
+            "f1-score": 0.7333333333333333,
+            "support": 5.0
+        },
+        "weighted avg": {
+            "precision": 0.7,
+            "recall": 0.8,
+            "f1-score": 0.7333333333333333,
+            "support": 5.0
+        }
+    },
+    "confusion_matrix": [
+        [
+            1,
+            0,
+            0,
+            0,
+            0
+        ],
+        [
+            0,
+            1,
+            0,
+            0,
+            0
+        ],
+        [
+            0,
+            0,
+            1,
+            0,
+            0
+        ],
+        [
+            0,
+            0,
+            0,
+            0,
+            1
+        ],
+        [
+            0,
+            0,
+            0,
+            0,
+            1
+        ]
+    ],
+    "confusion_matrix_labels": [
+        "Aciloc150",
+        "Dolonex",
+        "Domperidone",
+        "Etoricoxib",
+        "Montelukast"
+    ],
+    "cross_validation": {
+        "accuracy": {
+            "mean": 0.8660714285714286,
+            "std": 0.008928571428571452
+        },
+        "precision_macro": {
+            "mean": 0.7333333333333333,
+            "std": 0.0
+        },
+        "recall_macro": {
+            "mean": 0.8,
+            "std": 0.0
+        },
+        "f1_macro": {
+            "mean": 0.76,
+            "std": 0.0
+        }
+    },
+    "training_physical_samples": 15,
+    "testing_physical_samples": 5
+}

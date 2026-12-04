@@ -1,94 +1,157 @@
-
 import numpy as np
 import pandas as pd
 
 from sklearn.base import BaseEstimator, TransformerMixin
-from sklearn.preprocessing import StandardScaler
 
-try:
-    from .config import CHANNELS
-except ImportError:
-    from config import CHANNELS
+from .config import (
+    CHANNELS,
+    SPECTRAL_CHANNELS,
+    WAVELENGTHS,
+    GROUP,
+    TARGET
+)
 
 
-# ============================================================
-# AS7343 CONFIGURATION
-# ============================================================
-
-# Channels used by the current dataset.
-# F1_405 and F8_745 are excluded because they are constant zero.
-
-SPECTRAL_CHANNELS = [
-    "F2_425",
-    "FZ_450",
-    "F3_475",
-    "F4_515",
-    "F5_550",
-    "FY_555",
-    "FXL_600",
-    "F6_640",
-    "F7_690",
-    "NIR_855",
-]
-
-VIS_CHANNEL = "VIS"
-
-# Wavelengths corresponding to SPECTRAL_CHANNELS.
-WAVELENGTHS = np.array([
-    425,
-    450,
-    475,
-    515,
-    550,
-    555,
-    600,
-    640,
-    690,
-    855,
-], dtype=float)
+EPSILON = 1e-8
 
 
 # ============================================================
-# AS7343 PREPROCESSOR
+# PHYSICAL SAMPLE AGGREGATION
 # ============================================================
 
-class AS7343Preprocessor(
-    BaseEstimator,
-    TransformerMixin
+def aggregate_samples(
+    df,
+    channels=CHANNELS,
+    group_col=GROUP,
+    target_col=TARGET
 ):
     """
-    Preprocess individual AS7343 measurements.
+    Aggregate multiple sensor readings belonging to the same
+    physical medicine sample.
 
-    Each input row represents one sensor measurement.
+    Uses the median of every sensor channel.
 
-    No aggregation across sample_id is performed here.
+    Input:
+        sample_id, medicine, sensor channels...
+
+    Output:
+        One row per physical sample.
+    """
+
+    required_columns = (
+        [group_col, target_col] + list(channels)
+    )
+
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Missing required columns: {missing_columns}"
+        )
+
+    data = df[required_columns].copy()
+
+    if data[group_col].isna().any():
+        raise ValueError(
+            f"{group_col} contains missing values."
+        )
+
+    if data[target_col].isna().any():
+        raise ValueError(
+            f"{target_col} contains missing values."
+        )
+
+    # Convert channel values to numeric.
+    for channel in channels:
+        data[channel] = pd.to_numeric(
+            data[channel],
+            errors="coerce"
+        )
+
+    if data[list(channels)].isna().any().any():
+        raise ValueError(
+            "Sensor data contains missing or non-numeric values."
+        )
+
+    sensor_values = data[list(channels)].to_numpy(
+        dtype=float
+    )
+
+    if not np.isfinite(sensor_values).all():
+        raise ValueError(
+            "Sensor data contains infinite values."
+        )
+
+    # Each physical sample must have one medicine label.
+    label_counts = (
+        data.groupby(group_col)[target_col]
+        .nunique()
+    )
+
+    invalid_samples = label_counts[
+        label_counts != 1
+    ]
+
+    if not invalid_samples.empty:
+        raise ValueError(
+            "Some sample IDs have multiple medicine labels: "
+            f"{invalid_samples.index.tolist()[:10]}"
+        )
+
+    aggregation = {
+        channel: "median"
+        for channel in channels
+    }
+
+    aggregation[target_col] = "first"
+
+    aggregated = (
+        data.groupby(group_col, as_index=False)
+        .agg(aggregation)
+    )
+
+    aggregated = aggregated[
+        [group_col, target_col] + list(channels)
+    ]
+
+    return aggregated
+
+
+# ============================================================
+# AS7343 FEATURE ENGINEERING
+# ============================================================
+
+class AS7343Preprocessor(BaseEstimator, TransformerMixin):
+    """
+    Feature engineering for AS7343 spectral readings.
+
+    Input:
+        One or more raw aggregated AS7343 readings.
+
+    Features:
+        1. Normalized spectral channels
+        2. Adjacent-channel ratios
+        3. Adjacent-channel differences
+        4. Spectral slopes
+        5. Log-transformed VIS channel
+
+    The same transformation is used by classification
+    and anomaly detection.
     """
 
     def __init__(
         self,
-        use_raw=True,
-        use_normalized=True,
-        use_ratios=True,
-        use_differences=True,
-        use_slopes=True,
-        use_standard_scaling=True,
+        channels=tuple(CHANNELS),
+        spectral_channels=tuple(SPECTRAL_CHANNELS),
+        wavelengths=tuple(WAVELENGTHS)
     ):
-
-        self.use_raw = use_raw
-        self.use_normalized = use_normalized
-        self.use_ratios = use_ratios
-        self.use_differences = use_differences
-        self.use_slopes = use_slopes
-        self.use_standard_scaling = use_standard_scaling
-
-        self.scaler = StandardScaler()
-
-        self.feature_names_ = None
-        self.fitted_ = False
-
-    # ========================================================
-    # INPUT VALIDATION
-    # ========================================================
+        self.channels = channels
+        self.spectral_channels = spectral_channels
+        self.wavelengths = wavelengths
 
     def _validate_input(self, X):
 
@@ -96,7 +159,7 @@ class AS7343Preprocessor(
 
             missing = [
                 channel
-                for channel in CHANNELS
+                for channel in self.channels
                 if channel not in X.columns
             ]
 
@@ -105,20 +168,29 @@ class AS7343Preprocessor(
                     f"Missing AS7343 channels: {missing}"
                 )
 
-            values = X[CHANNELS].to_numpy(dtype=float)
+            values = X[
+                list(self.channels)
+            ].to_numpy(dtype=float)
 
         else:
+            values = np.asarray(
+                X,
+                dtype=float
+            )
 
-            values = np.asarray(X, dtype=float)
+        if values.ndim == 1:
+            values = values.reshape(1, -1)
 
-            if values.ndim == 1:
-                values = values.reshape(1, -1)
+        if values.ndim != 2:
+            raise ValueError(
+                "Input must be a 2-dimensional array."
+            )
 
-            if values.ndim != 2 or values.shape[1] != len(CHANNELS):
-                raise ValueError(
-                    f"AS7343 input must contain exactly "
-                    f"{len(CHANNELS)} channels: {CHANNELS}"
-                )
+        if values.shape[1] != len(self.channels):
+            raise ValueError(
+                f"Expected {len(self.channels)} channels, "
+                f"received {values.shape[1]}."
+            )
 
         if not np.isfinite(values).all():
             raise ValueError(
@@ -127,239 +199,187 @@ class AS7343Preprocessor(
 
         return values
 
-    # ========================================================
-    # SPLIT SPECTRAL CHANNELS AND VIS
-    # ========================================================
-
-    def _get_spectral_values(self, X):
-
-        spectral_indices = [
-            CHANNELS.index(channel)
-            for channel in SPECTRAL_CHANNELS
-        ]
-
-        return X[:, spectral_indices]
-
-    def _get_vis_values(self, X):
-
-        vis_index = CHANNELS.index(VIS_CHANNEL)
-
-        return X[:, [vis_index]]
-
-    # ========================================================
-    # NORMALIZED SPECTRUM
-    # ========================================================
-
-    def _normalized_spectrum(self, X):
-
-        totals = X.sum(axis=1)
-
-        if np.any(totals <= 0):
-            raise ValueError(
-                "Spectral intensity sum must be greater than zero."
-            )
-
-        return X / totals[:, None]
-
-    # ========================================================
-    # SPECTRAL RATIOS
-    # ========================================================
-
-    def _spectral_ratios(self, X):
-
-        numerator = X[:, :-1]
-        denominator = X[:, 1:]
-
-        epsilon = 1e-10
-
-        safe_denominator = np.where(
-            np.abs(denominator) < epsilon,
-            epsilon,
-            denominator
-        )
-
-        return numerator / safe_denominator
-
-    # ========================================================
-    # ADJACENT DIFFERENCES
-    # ========================================================
-
-    def _spectral_differences(self, X):
-
-        return np.diff(X, axis=1)
-
-    # ========================================================
-    # SPECTRAL SLOPES
-    # ========================================================
-
-    def _spectral_slopes(self, X):
-
-        wavelength_differences = np.diff(WAVELENGTHS)
-
-        intensity_differences = np.diff(
-            X,
-            axis=1
-        )
-
-        return (
-            intensity_differences
-            / wavelength_differences
-        )
-
-    # ========================================================
-    # FEATURE GENERATION
-    # ========================================================
-
-    def _create_features(self, X):
-
-        feature_blocks = []
-        feature_names = []
-
-        spectral = self._get_spectral_values(X)
-        vis = self._get_vis_values(X)
-
-        normalized = self._normalized_spectrum(spectral)
-
-        # ----------------------------------------------------
-        # 1. RAW INTENSITIES
-        # ----------------------------------------------------
-
-        if self.use_raw:
-
-            feature_blocks.append(X)
-
-            feature_names.extend(CHANNELS)
-
-        # ----------------------------------------------------
-        # 2. NORMALIZED SPECTRAL INTENSITIES
-        # ----------------------------------------------------
-
-        if self.use_normalized:
-
-            feature_blocks.append(normalized)
-
-            feature_names.extend([
-                f"norm_{channel}"
-                for channel in SPECTRAL_CHANNELS
-            ])
-
-        # ----------------------------------------------------
-        # 3. SPECTRAL RATIOS
-        # ----------------------------------------------------
-
-        if self.use_ratios:
-
-            ratios = self._spectral_ratios(normalized)
-
-            feature_blocks.append(ratios)
-
-            feature_names.extend([
-                f"ratio_{SPECTRAL_CHANNELS[i]}_"
-                f"{SPECTRAL_CHANNELS[i + 1]}"
-                for i in range(len(SPECTRAL_CHANNELS) - 1)
-            ])
-
-        # ----------------------------------------------------
-        # 4. ADJACENT DIFFERENCES
-        # ----------------------------------------------------
-
-        if self.use_differences:
-
-            differences = self._spectral_differences(
-                normalized
-            )
-
-            feature_blocks.append(differences)
-
-            feature_names.extend([
-                f"diff_{SPECTRAL_CHANNELS[i]}_"
-                f"{SPECTRAL_CHANNELS[i + 1]}"
-                for i in range(len(SPECTRAL_CHANNELS) - 1)
-            ])
-
-        # ----------------------------------------------------
-        # 5. SPECTRAL SLOPES
-        # ----------------------------------------------------
-
-        if self.use_slopes:
-
-            slopes = self._spectral_slopes(normalized)
-
-            feature_blocks.append(slopes)
-
-            feature_names.extend([
-                f"slope_{SPECTRAL_CHANNELS[i]}_"
-                f"{SPECTRAL_CHANNELS[i + 1]}"
-                for i in range(len(SPECTRAL_CHANNELS) - 1)
-            ])
-
-        if not feature_blocks:
-            raise ValueError(
-                "At least one feature-generation option must be enabled."
-            )
-
-        features = np.column_stack(feature_blocks)
-
-        self.feature_names_ = feature_names
-
-        return features
-
-    # ========================================================
-    # FIT
-    # ========================================================
-
     def fit(self, X, y=None):
 
-        values = self._validate_input(X)
+        self._validate_input(X)
 
-        features = self._create_features(values)
+        self.spectral_indices_ = [
+            self.channels.index(channel)
+            for channel in self.spectral_channels
+        ]
 
-        if self.use_standard_scaling:
+        if len(self.spectral_indices_) != len(self.wavelengths):
+            raise ValueError(
+                "Spectral channel count and wavelength count differ."
+            )
 
-            self.scaler.fit(features)
+        if len(self.spectral_indices_) < 2:
+            raise ValueError(
+                "At least two spectral channels are required."
+            )
 
-        self.fitted_ = True
+        if any(
+            gap <= 0
+            for gap in np.diff(
+                np.asarray(self.wavelengths, dtype=float)
+            )
+        ):
+            raise ValueError(
+                "Wavelengths must be in strictly increasing order."
+            )
+
+        self.vis_index_ = (
+            self.channels.index("VIS")
+            if "VIS" in self.channels
+            else None
+        )
+
+        self.n_features_in_ = len(self.channels)
 
         return self
 
-    # ========================================================
-    # TRANSFORM
-    # ========================================================
-
     def transform(self, X):
-
-        if not self.fitted_:
-            raise RuntimeError(
-                "AS7343Preprocessor must be fitted before transform()."
-            )
 
         values = self._validate_input(X)
 
-        features = self._create_features(values)
+        if not hasattr(self, "spectral_indices_"):
+            raise RuntimeError(
+                "Preprocessor must be fitted before transform()."
+            )
 
-        if self.use_standard_scaling:
+        spectral = values[
+            :,
+            self.spectral_indices_
+        ]
 
-            features = self.scaler.transform(features)
+        # ----------------------------------------------------
+        # 1. NORMALIZATION
+        # ----------------------------------------------------
+
+        spectral_sum = np.sum(
+            spectral,
+            axis=1,
+            keepdims=True
+        )
+
+        normalized = spectral / (
+            spectral_sum + EPSILON
+        )
+
+        # ----------------------------------------------------
+        # 2. ADJACENT CHANNEL RATIOS
+        # ----------------------------------------------------
+
+        ratios = (
+            normalized[:, 1:] + EPSILON
+        ) / (
+            normalized[:, :-1] + EPSILON
+        )
+
+        # ----------------------------------------------------
+        # 3. ADJACENT CHANNEL DIFFERENCES
+        # ----------------------------------------------------
+
+        differences = np.diff(
+            normalized,
+            axis=1
+        )
+
+        # ----------------------------------------------------
+        # 4. SPECTRAL SLOPES
+        # ----------------------------------------------------
+
+        wavelength_gaps = np.diff(
+            np.asarray(
+                self.wavelengths,
+                dtype=float
+            )
+        )
+
+        slopes = differences / (
+            wavelength_gaps.reshape(1, -1)
+        )
+
+        # ----------------------------------------------------
+        # 5. VIS FEATURE
+        # ----------------------------------------------------
+
+        if self.vis_index_ is not None:
+
+            vis = np.log1p(
+                np.maximum(
+                    values[:, self.vis_index_],
+                    0
+                )
+            ).reshape(-1, 1)
+
+        else:
+
+            vis = np.zeros(
+                (len(values), 1)
+            )
+
+        # ----------------------------------------------------
+        # COMBINE FEATURES
+        # ----------------------------------------------------
+
+        features = np.concatenate(
+            [
+                normalized,
+                ratios,
+                differences,
+                slopes,
+                vis
+            ],
+            axis=1
+        )
 
         return features
 
-    # ========================================================
-    # FIT + TRANSFORM
-    # ========================================================
-
-    def fit_transform(self, X, y=None, **fit_params):
-
-        return self.fit(X, y).transform(X)
-
-    # ========================================================
-    # FEATURE NAMES
-    # ========================================================
-
     def get_feature_names_out(self, input_features=None):
 
-        if self.feature_names_ is None:
-            raise RuntimeError(
-                "Preprocessor has not been fitted."
-            )
+        names = []
 
-        return np.array(self.feature_names_)
+        names.extend(
+            [
+                f"normalized_{channel}"
+                for channel in self.spectral_channels
+            ]
+        )
+
+        names.extend(
+            [
+                f"ratio_{self.spectral_channels[i + 1]}_"
+                f"{self.spectral_channels[i]}"
+                for i in range(
+                    len(self.spectral_channels) - 1
+                )
+            ]
+        )
+
+        names.extend(
+            [
+                f"difference_{self.spectral_channels[i + 1]}_"
+                f"{self.spectral_channels[i]}"
+                for i in range(
+                    len(self.spectral_channels) - 1
+                )
+            ]
+        )
+
+        names.extend(
+            [
+                f"slope_{self.spectral_channels[i + 1]}_"
+                f"{self.spectral_channels[i]}"
+                for i in range(
+                    len(self.spectral_channels) - 1
+                )
+            ]
+        )
+
+        names.append("log_VIS")
+
+        return np.asarray(
+            names,
+            dtype=object
+        )

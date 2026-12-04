@@ -1,388 +1,153 @@
 # Medicine Authentication ML
 
-This ML module is part of the Medicine Authentication System and focuses on identifying and validating pharmaceutical products using spectral sensor data, especially AS7262 measurements.
+This module trains and serves the spectral classification and reference-based
+anomaly pipeline used by the medicine authentication system. The current
+implementation uses AS7343 readings; older AS7262 descriptions in previous
+documentation no longer apply.
 
-The goal is to build a machine learning pipeline that learns patterns from captured light signatures and classifies medicines, then compares each sample against a reference distribution to produce an authentication decision.
+## What the model does
 
-## Phase 1 Architecture
-
-The Phase 1 system uses:
-
-1. **Multiclass Medicine Classifier** – identifies which medicine class the sample belongs to
-2. **Shared Anomaly Engine** – computes similarity/anomaly between test sample and the reference profile
-3. **Medicine-Specific Reference Profiles** – learned distributions of "known good" samples for each medicine
-
-```
-AS7262 Sensor
-      |
-      v
-Calibration
-      |
-      v
-Preprocessing & Feature Engineering
-      |
-      v
-Multiclass Medicine Classifier
-(paracetamol | aspirin | vitamin_c)
-      |
-      v
-Predicted Medicine
-      |
-      v
-Shared Anomaly Engine
-+ Corresponding Reference Profile
-      |
-      v
-Anomaly Score
-+ Medicine-Specific Threshold
-      |
-      v
-VERIFIED / SUSPICIOUS / NOT VERIFIED
-```
-
-### Why This Architecture?
-
-- **Single anomaly algorithm** scales to new medicines by adding a new reference profile file
-- **No need for separate anomaly models per medicine**
-- **Consistent authentication methodology** across all medicines
-- **Explicit reference-based design** aligned with the authentication goal
-
-## Data Structure and Sample Grouping
-
-Understanding the metadata is critical for preventing data leakage during training.
-
-### Key Fields
-
-- **sample_id** – The individual physical tablet being tested (e.g., "P001")
-- **measurement_id** – Each AS7262 scan/reading from that sample (e.g., "1", "2", "3")
-- **batch_id** – Manufacturing batch identifier (e.g., "B20230315")
-- **manufacturer** – Company name (metadata only, not an ML feature)
-- **medicine** – Target class (paracetamol, aspirin, vitamin_c)
-- **ch450, ch500, ch550, ch570, ch600, ch650** – AS7262 spectral channels
-
-### Critical Rule: Grouped Splits
-
-```
-CORRECT (no data leakage):
-  Tablet P001 (all measurement_ids) → TRAINING SET
-  Tablet P002 (all measurement_ids) → TRAINING SET
-  Tablet P003 (all measurement_ids) → VALIDATION SET
-  Tablet P004 (all measurement_ids) → VALIDATION SET
-
-INCORRECT (data leakage):
-  Tablet P001, measurement_1 → TRAINING
-  Tablet P001, measurement_2 → VALIDATION
-  ❌ Same physical tablet in both sets!
-```
-
-All measurements from the same sample_id must stay together.
-
-## Current Dataset
-
-- **medicines_as7262.csv** – derived from public ASD spectral data, scaled to AS7262 wavelengths
-- **Purpose** – development, testing, feature engineering experiments
-- **Limitation** – NOT a ground-truth genuine-vs-counterfeit dataset
-- **Final training** – will use actual AS7262 hardware measurements
-
-The ASD-derived dataset is useful for pipeline development but should not be treated as the final training dataset. The actual AS7262 data will determine real feature distributions, noise characteristics, and classifier performance.
-
-## What this ML part does
-
-- Loads and preprocesses spectral dataset files
-- Validates input quality and consistency
-- Builds calibration and preprocessing pipelines for sensor readings
-- Trains and evaluates multiclass medicine classifiers
-- Extracts medicine-specific reference profiles
-- Builds shared anomaly/authentication engine
-- Produces authentication decisions with explanations
-- Supports serialization for deployment to Raspberry Pi
-
-The project is organized around these main components:
-
-- `create_as7262_dataset.py` – generates or prepares AS7262 dataset files
-- `src/config.py` – central configuration (medicine classes, feature names)
-- `src/data_loader.py` – loads data from CSV with format compatibility
-- `src/data_validation.py` – validates dataset integrity and schema
-- `src/calibration.py` – sensor calibration framework (currently a skeleton)
-- `src/preprocessing.py` – feature engineering (normalization, ratios, slopes, etc.)
-- `src/eda.py` – exploratory data analysis and feature separation testing
-
-## Project structure
+The pipeline first predicts a medicine class, then compares the reading with
+that medicine's learned reference profile:
 
 ```text
-ml/
-├── README.md
-├── .gitignore
-├── requirements.txt
-├── create_as7262_dataset.py
-│
-├── data/
-│   ├── hardware/
-│   ├── processed/
-│   │   └── medicines_as7262.csv
-│   └── public/
-│
-├── models/
-│   └── (trained models deployed here after training)
-│
-├── eda_results/
-│   └── (exploratory data analysis outputs)
-│
-└── src/
-    ├── __init__.py
-    ├── config.py
-    ├── calibration.py
-    ├── data_loader.py
-    ├── data_validation.py
-    ├── preprocessing.py
-    ├── eda.py
-    ├── split_data.py (future: grouped data splitting)
-    └── inference.py (future: high-level API for backend integration)
+100 AS7343 readings per physical sample
+    -> median aggregation by sample_id
+    -> engineered spectral features
+    -> RBF SVM medicine classification
+    -> medicine-specific Mahalanobis anomaly score
+    -> GENUINE_REFERENCE_MATCH, SUSPICIOUS, or UNCERTAIN
 ```
 
-## Implementation Status
+This is a screening prototype, not a chemical analyzer or a validated
+counterfeit detector. The available data does not establish a supervised
+genuine-versus-counterfeit model. `COUNTERFEIT` must not be inferred from a
+suspicious result.
 
-### ✅ Completed
+## Sensor and data contract
 
-- Data loading and compatibility layer
-- Input validation framework
-- Feature engineering (preprocessing.py with 22 engineered features)
-- EDA and feature separation analysis
-- Configuration management
-- Dataset preparation script
+The model expects these 11 AS7343 channels in this order:
 
-### 🔄 In Progress
-
-- Classification model training (next: implement src/split_data.py)
-- Grouped train/test splitting
-
-### 📋 Planned
-
-- Multiclass medicine classifier training
-- Reference profile extraction per medicine
-- Shared anomaly engine implementation
-- Threshold calibration
-- Inference interface (src/inference.py)
-- Integration with backend
-
-## Prerequisites
-
-- Python 3.10+
-- pip
-- A local virtual environment is recommended
-
-## Quick start
-
-From the project root:
-
-```bash
-cd ml
-python -m venv .venv
-source .venv/bin/activate   # Linux/macOS
-# or .venv\Scripts\activate  # Windows PowerShell
-pip install -r requirements.txt
+```text
+F2_425, FZ_450, F3_475, F4_515, F5_550, FY_555,
+FXL_600, F6_640, F7_690, NIR_855, VIS
 ```
 
-## Typical Development Workflow
+`F1_405` and `F8_745` are not model inputs because they were constant zero in
+the supplied dataset. Confirm that exclusion against the deployed sensor and
+firmware before relying on it.
 
-### 1. Prepare the dataset
+The raw training dataset is `data/raw/medicine_spectral_as7343.csv`. It has
+one row per measurement and must include `sample_id`, `medicine`, `batch_id`,
+`manufacturer`, `measurement_id`, `millis`, and all model channels. The data
+loader checks numeric finite sensor values, one medicine label per sample,
+unique measurement IDs within each sample, and exactly 100 measurements per
+sample.
 
-```bash
-python create_as7262_dataset.py
+All measurements belonging to one physical sample are kept in the same data
+split. Training and anomaly calibration then reduce each sample to one row by
+taking the median of each channel. Metadata is used for validation and
+grouping, not as classifier features.
+
+## Feature engineering
+
+`src/preprocessing.py` applies the same deterministic transformation in
+classifier and anomaly training/inference:
+
+- Normalize the ten spectral channels to their per-reading sum.
+- Calculate nine adjacent-channel ratios, nine differences, and nine slopes.
+- Add `log1p(max(VIS, 0))`.
+
+This produces 38 features. The classifier pipeline fits its own
+`StandardScaler` on training samples. The anomaly model fits a shared feature
+preprocessor and scaler on training samples, then learns a separate Ledoit-Wolf
+mean/covariance reference profile for each medicine.
+
+## Training workflow
+
+Run commands from the `ml` directory after creating/activating an environment
+and installing `requirements.txt`:
+
+```powershell
+python -m src.data_loader
+python -m src.split_data
+python -m src.classification
+python -m src.anomaly_training
+python -m src.anomaly_calibration
 ```
 
-Generates or refreshes the AS7262-compatible dataset.
+The steps are:
 
-### 2. Validate data quality
+1. Validate the raw AS7343 dataset.
+2. Create stratified train/validation/test splits by physical `sample_id`
+   (approximately 60/20/20) and save them under `data/processed/`.
+3. Train the medicine classifier from `train.csv`. The RBF SVM uses
+   class-balanced weights and reports stratified cross-validation and held-out
+   test metrics.
+4. Train medicine-specific anomaly reference profiles from `train.csv`.
+5. Calibrate per-medicine thresholds from the samples in `test.csv`.
 
-```python
-from src.data_loader import load_data
-from src.data_validation import validate_dataset
+The current classifier uses only the training and test files; it does not yet
+use `validation.csv`. Anomaly thresholds are calibrated using the held-out
+test split, so that split is not an independent final evaluation set for
+anomaly performance. Treat current metrics and thresholds as development
+results, not deployment validation.
 
-df = load_data("data/processed/medicines_as7262.csv")
-validate_dataset(df)
+## Inference
+
+The public entry point is `src.ml_inference.authenticate_scan(reading)`.
+Provide one already-aggregated reading as a dictionary containing all 11
+channels. The function rejects lists of individual readings; median
+aggregation is performed by the capture workflow before the backend calls ML.
+
+The response includes the predicted `medicine`, classification confidence
+and status, class probabilities, anomaly score/status/severity, threshold
+values, `final_status`, the original channel values, and method metadata.
+Low classification confidence/margin or missing reference data yields
+`UNCERTAIN`. A reading above the genuine reference limit is `SUSPICIOUS`;
+neither result proves that a medicine is counterfeit. The response explicitly
+sets `counterfeit_detection` to `NOT_ESTABLISHED_WITH_CURRENT_DATASET`.
+
+For a local inference smoke test after all three model artifacts have been
+created:
+
+```powershell
+python -m src.ml_inference
 ```
 
-### 3. Explore feature separation (EDA)
+## Model artifacts and outputs
 
-```bash
-# Run exploratory data analysis
-python -c "from src.eda import *; run_all_eda()"
-```
+Training writes these versioned artifacts under `models/`:
 
-Outputs in `eda_results/` include channel distributions, correlations, and feature rankings.
+- `best_classifier.joblib` — fitted preprocessing/scaling/SVM pipeline and
+  model metadata.
+- `anomaly_model.joblib` — fitted feature transform, scaler, and
+  medicine-specific mean/covariance/precision profiles.
+- `anomaly_thresholds.joblib` — medicine-specific thresholds calibrated at
+  the configured 95th and 99th percentiles.
 
-### 4. Split data properly (prevent leakage)
+The current model and feature versions are `5.0` and
+`AS7343_ENGINEERED_V1`. Inference validates artifact versions, feature
+version, channel order, and training/calibration units. Retrain all dependent
+artifacts together when the feature contract or model code changes.
 
-```python
-# Future: src/split_data.py will handle grouped splitting
-# by sample_id and optionally by batch_id
-from src.split_data import grouped_train_test_split
+`results/classification_results.json` contains the latest classification
+metrics, per-class report, confusion matrix, cross-validation summary, and
+physical-sample counts. `results/anomaly_calibration_scores.csv` contains the
+scores used to derive the thresholds.
 
-train_idx, test_idx = grouped_train_test_split(
-    df, 
-    group_key="sample_id",
-    test_size=0.2
-)
-```
+`src/evaluation.py` and `src/explainability.py` still contain assumptions from
+an earlier artifact format. Align those utilities with the current versioned
+artifacts before using them as evaluation or SHAP results for this pipeline.
 
-### 5. Train classifier and extract reference profiles
+## Important limitations
 
-```python
-# Future: Model training script
-# Should:
-# 1. Split by sample_id (no data leakage)
-# 2. Preprocess only on training data
-# 3. Train multiclass classifier
-# 4. Extract reference profile for each medicine
-# 5. Save classifier + preprocessor + profiles + thresholds
-```
-
-### 6. Evaluate with proper grouping
-
-Evaluation must respect sample_id grouping to test real generalization.
-
-## Important Scientific Notes
-
-### The AS7262 Hardware
-
-The system uses the AS7262 sensor which provides **only six spectral channels**:
-
-- 450 nm (violet)
-- 500 nm (green)
-- 550 nm (yellow)
-- 570 nm (yellow-orange)
-- 600 nm (orange)
-- 650 nm (red)
-
-This is NOT sufficient for chemical composition identification. The system classifies based on learned **optical spectral patterns**, not chemistry.
-
-### System Limitations and Correct Framing
-
-**This system is NOT:**
-
-- A chemical analyzer that identifies molecular composition
-- A guarantee of genuine vs. counterfeit medicine
-- Laboratory-grade verification
-- A replacement for professional pharmaceutical analysis
-
-**This system IS:**
-
-- A screening/authentication prototype
-- Reference-based optical signature matching
-- Pattern recognition trained on reference samples
-- A preliminary assessment tool
-
-### Dataset Limitations
-
-The current ASD-derived dataset:
-
-- Is derived from public spectral data, NOT genuine vs. counterfeit samples
-- Is NOT suited for training a supervised "counterfeit classifier"
-- Is useful for development, testing, feature engineering, and debugging
-- Should NOT be treated as the final training dataset
-
-**Final validation must use actual AS7262 hardware measurements.**
-
-### Data Leakage Prevention
-
-Never allow the same physical tablet (sample_id) to appear in both training and test sets, even if the measurements (measurement_ids) differ.
-
-## Phase 1 vs. Future Phases
-
-### Phase 1 (Current)
-
-- 3–4 target medicines
-- Multiclass classifier
-- Shared anomaly engine with reference profiles
-- No counterfeit/adulterated data
-- Deployment to Raspberry Pi
-
-### Future Phases
-
-- More medicines (reuse same anomaly engine)
-- Counterfeit/adulterated sample collection and analysis
-- Hardware-specific calibration refinement
-- Batch-aware or manufacturer-aware models
-- User interface / mobile app
-- Explainability enhancements (SHAP, feature importance)
-
-## Data Directories
-
-### data/public/
-
-Public or externally provided reference data (e.g., ASD spectra).
-
-### data/processed/
-
-Cleaned and transformed data ready for modeling.
-
-Current file: `medicines_as7262.csv` (ASD-derived, development only)
-
-### data/hardware/
-
-Actual AS7262 hardware measurements (to be populated during Phase 1).
-
-Format: CSV with fields sample_id, medicine, batch_id, manufacturer, measurement_id, ch450, ch500, ch550, ch570, ch600, ch650
-
-### models/
-
-Trained models, preprocessors, reference profiles, and thresholds.
-
-Phase 1 deployment will include:
-
-- `medicine_classifier.pkl` – multiclass classifier
-- `as7262_preprocessor.pkl` – fitted feature engineering + scaling
-- `anomaly_engine.pkl` – shared anomaly algorithm
-- `paracetamol_reference.pkl` – reference distribution
-- `aspirin_reference.pkl` – reference distribution
-- `vitamin_c_reference.pkl` – reference distribution
-- `thresholds.json` – medicine-specific authentication thresholds
-- `model_metadata.json` – version, training date, feature info
-
-## Development Guidelines
-
-### Data Leakage Prevention Rule
-
-**Never** fit preprocessor/scaler on all data then split:
-
-```python
-# ❌ WRONG
-X_all.fit_transform()  # learns from ALL data including test
-train_test_split()
-
-# ✅ CORRECT
-X_train, X_test = train_test_split(X_all, groups=sample_id)
-X_train_processed = preprocessor.fit_transform(X_train)  # learns ONLY from train
-X_test_processed = preprocessor.transform(X_test)         # uses train parameters
-```
-
-### Configuration and Constants
-
-All configurable values live in `src/config.py`:
-
-- Target medicines
-- AS7262 feature names
-- File paths
-- Model directory
-
-### Feature Engineering Pipeline
-
-Trace the code flow in this order:
-
-1. `src/config.py` – constants and configuration
-2. `src/data_loader.py` – load and normalize column names
-3. `src/data_validation.py` – check data quality
-4. `src/calibration.py` – apply hardware calibration (framework only)
-5. `src/preprocessing.py` – feature engineering and scaling
-6. `src/eda.py` – exploratory analysis
-7. Training scripts – classify, extract reference profiles, build anomaly engine
-
-## Notes
-
-- Keep raw datasets out of version control unless required
-- Use `.venv` and generated artifacts locally (see .gitignore)
-- Model files and preprocessing config must be versioned and deployed together
-- Ensure grouped splitting is used in all train/test/validation operations
-- The backend is responsible for API integration; ML only provides inference
-- Raspberry Pi deployment should not retrain; only run inference
+- The classes are medicine identities, not genuine/counterfeit labels.
+- Reference profiles describe the supplied training samples; they do not
+  demonstrate generalization to new batches, manufacturers, or counterfeit
+  products.
+- The test set is currently used for anomaly threshold calibration.
+- The channel exclusion and feature behavior must be confirmed on the target
+  AS7343 hardware.
+- Collect representative hardware measurements and independently validate
+  the complete pipeline before operational use.

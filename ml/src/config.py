@@ -1,174 +1,61 @@
 from pathlib import Path
 
-# ============================================================
-# BASE DIRECTORIES
-# ============================================================
+# Expected layout:
 # ml/
-BASE_DIR = Path(__file__).resolve().parent.parent
+#   data/raw/medicine_spectral.csv
+#   data/processed/train.csv
+#   data/processed/test.csv
+#   models/
+#   results/
+#   src/*.py
 
-# ml/data/
+BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
-
-# ml/data/raw/
-RAW_DATA_DIR = DATA_DIR / "raw"
-
-# ml/data/processed/
-PROCESSED_DATA_DIR = DATA_DIR / "processed"
-
-# Dataset path
-
-
-# ml/models/
+RAW_DATASET_PATH = DATA_DIR / "raw" / "medicine_spectral.csv"
+PROCESSED_DIR = DATA_DIR / "processed"
 MODEL_DIR = BASE_DIR / "models"
-
-# ml/results/
 RESULTS_DIR = BASE_DIR / "results"
 
-
-# Create directories automatically
-PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
-MODEL_DIR.mkdir(parents=True, exist_ok=True)
-RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-
-
-# ============================================================
-# DATASET PATHS
-# ============================================================
-DATASET_PATH = (
-    RAW_DATA_DIR / "medicine_spectral.csv"
-)
-TRAIN_PATH = PROCESSED_DATA_DIR / "train.csv"
-VALIDATION_PATH = PROCESSED_DATA_DIR / "validation.csv"
-TEST_PATH = PROCESSED_DATA_DIR / "test.csv"
-
-
-# ============================================================
-# MODEL PATHS
-# ============================================================
+TRAIN_PATH = PROCESSED_DIR / "train.csv"
+TEST_PATH = PROCESSED_DIR / "test.csv"
 
 CLASSIFIER_PATH = MODEL_DIR / "best_classifier.joblib"
-
-ANOMALY_PROFILE_PATH = MODEL_DIR / "anomaly_profiles.joblib"
-
+ANOMALY_MODEL_PATH = MODEL_DIR / "anomaly_model.joblib"
 ANOMALY_THRESHOLD_PATH = MODEL_DIR / "anomaly_thresholds.joblib"
 
-
-# ============================================================
-# RESULT PATHS
-# ============================================================
-
-CLASSIFICATION_RESULTS_PATH = RESULTS_DIR / "classification_results.csv"
-TEST_RESULTS_PATH = RESULTS_DIR / "test_results.csv"
-CONFUSION_MATRIX_PATH = RESULTS_DIR / "confusion_matrix.png"
-XAI_RESULTS_PATH = RESULTS_DIR / "xai_results.csv"
-
-
-# ============================================================
-# AS7343 SENSOR CONFIGURATION
-# ============================================================
+for path in (PROCESSED_DIR, MODEL_DIR, RESULTS_DIR):
+    path.mkdir(parents=True, exist_ok=True)
 
 SENSOR_TYPE = "AS7343"
 
-# All 13 sensor channels in the dataset
-SENSOR_CHANNELS = [
-    "F1_405",
-    "F2_425",
-    "FZ_450",
-    "F3_475",
-    "F4_515",
-    "F5_550",
-    "FY_555",
-    "FXL_600",
-    "F6_640",
-    "F7_690",
-    "F8_745",
-    "NIR_855",
-    "VIS",
-]
-
-# F1_405 and F8_745 are constant zero in the current dataset.
-# Exclude them from initial model features.
+# Exact order expected by the backend and by the Arduino/React payload.
+# F1_405 and F8_745 are excluded because they were constant zero
+# in the supplied dataset. Confirm this against your actual sensor firmware.
 CHANNELS = [
-    "F2_425",
-    "FZ_450",
-    "F3_475",
-    "F4_515",
-    "F5_550",
-    "FY_555",
-    "FXL_600",
-    "F6_640",
-    "F7_690",
-    "NIR_855",
-    "VIS",
+    "F2_425", "FZ_450", "F3_475", "F4_515", "F5_550",
+    "FY_555", "FXL_600", "F6_640", "F7_690", "NIR_855", "VIS"
 ]
-
-FEATURES = CHANNELS
-
-READINGS_PER_SCAN = 100
-
-
-# ============================================================
-# DATASET COLUMNS
-# ============================================================
+SPECTRAL_CHANNELS = [
+    "F2_425", "FZ_450", "F3_475", "F4_515", "F5_550",
+    "FY_555", "FXL_600", "F6_640", "F7_690", "NIR_855"
+]
+WAVELENGTHS = [425, 450, 475, 515, 550, 555, 600, 640, 690, 855]
 
 TARGET = "medicine"
 GROUP = "sample_id"
-
-METADATA_COLUMNS = [
-    "sample_id",
-    "medicine",
-    "batch_id",
-    "manufacturer",
-    "measurement_id",
-    "millis",
-]
-
-
-# ============================================================
-# RANDOMNESS
-# ============================================================
-
+READINGS_PER_SCAN = 100
 RANDOM_STATE = 42
+N_CV_SPLITS = 5
 
+# These are abstention thresholds, not counterfeit probabilities.
+MIN_CLASSIFICATION_CONFIDENCE = 0.60
+MIN_CLASSIFICATION_MARGIN = 0.10
 
-# ============================================================
-# DATA SPLIT
-# ============================================================
-
-TRAIN_SIZE = 0.70
-VALIDATION_SIZE = 0.15
-TEST_SIZE = 0.15
-
-
-# ============================================================
-# CROSS VALIDATION
-# ============================================================
-
-N_CV_SPLITS = 3
-
-
-# ============================================================
-# CLASSIFICATION CONFIDENCE
-# ============================================================
-
-CLASSIFICATION_LOW_THRESHOLD = 0.50
-CLASSIFICATION_HIGH_THRESHOLD = 0.70
-
-CLASSIFIER_CONFIDENCE_THRESHOLD = 0.60
-
-
-# ============================================================
-# ANOMALY CONFIGURATION
-# ============================================================
-
+# Anomaly threshold calibration
 ANOMALY_GENUINE_PERCENTILE = 95
-ANOMALY_COUNTERFEIT_PERCENTILE = 99
+ANOMALY_REVIEW_PERCENTILE = 99
 
-
-# ============================================================
-# AUTHENTICATION RESULT LABELS
-# ============================================================
-
-GENUINE = "GENUINE"
+GENUINE = "GENUINE_REFERENCE_MATCH"
 SUSPICIOUS = "SUSPICIOUS"
+UNCERTAIN = "UNCERTAIN"
 COUNTERFEIT = "COUNTERFEIT"

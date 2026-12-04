@@ -1,7 +1,6 @@
-medicine,calibration_status,calibration_reason,n_reference_samples,n_unique_scores,score_min,score_median,score_max,score_std,genuine_threshold,upper_anomaly_threshold,calibration_method
-Aciloc150,INSUFFICIENT_CALIBRATION,All leave-one-out reference scores are identical. A distinct anomaly range cannot be established.,6,1,0.0,0.0,0.0,0.0,0.0,0.0,
-Dolonex,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,6,6,3.8731052646238457,5.082017739022539,394.21254391141946,143.50142740491654,3.8731052646238457,394.21254391141946,observed_reference_range
-Domperidone,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,6,3,4.484479838298426,4.652700100343132,6.898833595144206,1.1006320303567505,4.484479838298426,6.898833595144206,observed_reference_range
-Etoricoxib,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,18,10,2.202425815501781,11.334825987401496,52.510081600511306,11.679573965333768,2.202425815501781,52.510081600511306,observed_reference_range
-Meftalspas,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,6,2,0.0,0.45454545454545386,0.45454545454545386,0.16939908920452929,0.0,0.45454545454545386,observed_reference_range
-Montelukast,PRELIMINARY,Boundaries use the minimum and maximum observed genuine leave-one-out scores. More independent reference samples are required.,6,2,0.689655172413794,0.689655172413794,7.272727272727267,3.103289948781083,0.689655172413794,7.272727272727267,observed_reference_range
+medicine,anomaly_score,genuine_limit,review_limit
+Aciloc150,0.0,0.0,0.0
+Dolonex,1.678966203215896,1.678966203215896,1.678966203215896
+Domperidone,1.1153444012871876,1.1153444012871876,1.1153444012871876
+Etoricoxib,51.5760737718833,51.5760737718833,51.5760737718833
+Montelukast,1.00014104383489,1.00014104383489,1.00014104383489

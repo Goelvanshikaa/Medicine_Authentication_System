@@ -1,0 +1,17 @@
+sample_id,medicine,predicted,confidence
+A004,Etoricoxib,Etoricoxib,0.8369853846380657
+A009,Etoricoxib,Etoricoxib,0.8206015181608493
+BC002,Meftalspas,Meftalspas,0.6804944785306675
+BC004,Meftalspas,Meftalspas,0.6797493271309518
+C001,Montelukast,Etoricoxib,0.5817887309528528
+C004,Montelukast,Montelukast,0.5132017143561364
+CD004,Aciloc150,Aciloc150,0.6601233885448243
+CD007,Aciloc150,Aciloc150,0.6599802736888615
+F005,Etoricoxib,Dolonex,0.5075400866927624
+F006,Etoricoxib,Domperidone,0.5659873130589096
+F010,Etoricoxib,Etoricoxib,0.8218615340920176
+M002,Domperidone,Domperidone,0.553460070631167
+M005,Domperidone,Domperidone,0.552956334283142
+P003,Dolonex,Dolonex,0.6493126248551542
+P007,Dolonex,Dolonex,0.6507577535385568
+Z006,Etoricoxib,Etoricoxib,0.8485753514579945

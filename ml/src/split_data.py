@@ -1,29 +1,23 @@
 
 import pandas as pd
-
 from pathlib import Path
 from sklearn.model_selection import train_test_split
 
-try:
-    from .config import (
-        DATASET_PATH,
-        TRAIN_PATH,
-        VALIDATION_PATH,
-        TEST_PATH,
-        TARGET,
-        GROUP,
-        RANDOM_STATE,
-    )
-except ImportError:
-    from config import (
-        DATASET_PATH,
-        TRAIN_PATH,
-        VALIDATION_PATH,
-        TEST_PATH,
-        TARGET,
-        GROUP,
-        RANDOM_STATE,
-    )
+from .config import (
+    DATA_DIR,
+    PROCESSED_DIR,
+    TRAIN_PATH,
+    TEST_PATH,
+    TARGET,
+    GROUP,
+    RANDOM_STATE,
+)
+
+# Raw dataset path
+DATASET_PATH = DATA_DIR / "raw" / "medicine_spectral_as7343.csv"
+
+# Validation path (not currently defined in config.py)
+VALIDATION_PATH = PROCESSED_DIR / "validation.csv"
 
 
 # ============================================================
@@ -32,7 +26,7 @@ except ImportError:
 
 def load_data():
 
-    if not Path(DATASET_PATH).exists():
+    if not DATASET_PATH.exists():
         raise FileNotFoundError(
             f"Dataset not found: {DATASET_PATH}"
         )
@@ -46,24 +40,25 @@ def load_data():
 
 
 # ============================================================
-# VALIDATE SAMPLE INFORMATION
+# CREATE ONE ROW PER PHYSICAL SAMPLE
 # ============================================================
 
 def create_sample_table(df):
 
-    required_columns = [
-        GROUP,
-        TARGET,
-    ]
+    required_columns = [GROUP, TARGET]
 
     for column in required_columns:
-
         if column not in df.columns:
             raise ValueError(
                 f"{column} column not found in dataset."
             )
 
-    # Each physical sample must have exactly one label.
+    if df[[GROUP, TARGET]].isnull().any().any():
+        raise ValueError(
+            "Missing sample_id or medicine values found."
+        )
+
+    # Every physical sample must have exactly one medicine label.
     label_counts = df.groupby(GROUP)[TARGET].nunique()
 
     if (label_counts != 1).any():
@@ -77,6 +72,11 @@ def create_sample_table(df):
         .drop_duplicates()
         .reset_index(drop=True)
     )
+
+    if sample_table[GROUP].duplicated().any():
+        raise ValueError(
+            "Duplicate physical sample IDs found."
+        )
 
     print("\nUnique physical samples:", len(sample_table))
 
@@ -94,24 +94,34 @@ def split_data(df):
 
     sample_table = create_sample_table(df)
 
-    labels = sample_table[TARGET]
+    # Ensure every class has enough samples for stratification.
+    class_counts = sample_table[TARGET].value_counts()
+
+    insufficient_classes = class_counts[class_counts < 3]
+
+    if not insufficient_classes.empty:
+        raise ValueError(
+            "At least 3 physical samples per medicine class "
+            "are required for this three-way split. "
+            f"Insufficient classes: {insufficient_classes.to_dict()}"
+        )
 
     # --------------------------------------------------------
-    # First split: 80% remaining, 20% test
+    # First split: 80% train + validation, 20% test
     # --------------------------------------------------------
 
     train_validation_samples, test_samples = train_test_split(
         sample_table,
         test_size=0.20,
         random_state=RANDOM_STATE,
-        stratify=labels,
+        stratify=sample_table[TARGET],
     )
 
     # --------------------------------------------------------
     # Second split: 75% train, 25% validation
-    # of the remaining 80%.
+    # of remaining 80%.
     #
-    # Final approximate proportions:
+    # Final proportions:
     # Train      = 60%
     # Validation = 20%
     # Test       = 20%
@@ -125,7 +135,7 @@ def split_data(df):
     )
 
     # --------------------------------------------------------
-    # Extract sample IDs
+    # Extract physical sample IDs
     # --------------------------------------------------------
 
     train_ids = set(train_samples[GROUP])
@@ -151,21 +161,37 @@ def split_data(df):
             "Sample leakage between validation and test."
         )
 
+    # Check that all samples have been assigned.
+    all_ids = set(sample_table[GROUP])
+
+    if train_ids | validation_ids | test_ids != all_ids:
+        raise ValueError(
+            "Some physical samples are missing from the splits."
+        )
+
     # --------------------------------------------------------
     # Retrieve ALL measurement rows for each sample
     # --------------------------------------------------------
 
-    train_df = df[
-        df[GROUP].isin(train_ids)
-    ].copy()
+    train_df = df[df[GROUP].isin(train_ids)].copy()
 
     validation_df = df[
         df[GROUP].isin(validation_ids)
     ].copy()
 
-    test_df = df[
-        df[GROUP].isin(test_ids)
-    ].copy()
+    test_df = df[df[GROUP].isin(test_ids)].copy()
+
+    # Check that all original measurement rows are preserved.
+    total_split_rows = (
+        len(train_df)
+        + len(validation_df)
+        + len(test_df)
+    )
+
+    if total_split_rows != len(df):
+        raise ValueError(
+            "Some measurement rows were lost during splitting."
+        )
 
     return (
         train_df.reset_index(drop=True),
@@ -181,21 +207,21 @@ def split_data(df):
 def save_data(train_df, validation_df, test_df):
 
     # Ensure output directories exist.
-    for path in [
+    for path in (
         TRAIN_PATH,
         VALIDATION_PATH,
         TEST_PATH,
-    ]:
+    ):
         Path(path).parent.mkdir(
             parents=True,
-            exist_ok=True
+            exist_ok=True,
         )
 
     train_df.to_csv(TRAIN_PATH, index=False)
 
     validation_df.to_csv(
         VALIDATION_PATH,
-        index=False
+        index=False,
     )
 
     test_df.to_csv(TEST_PATH, index=False)
@@ -215,7 +241,6 @@ def save_data(train_df, validation_df, test_df):
         print(f"\n{name}")
 
         print("Measurement rows:", len(data))
-
         print("Unique physical samples:", data[GROUP].nunique())
 
         print("\nMedicine distribution by physical sample:")
@@ -229,19 +254,6 @@ def save_data(train_df, validation_df, test_df):
         print("\nMedicine distribution by measurement rows:")
 
         print(data[TARGET].value_counts())
-
-    # --------------------------------------------------------
-    # Verify that all rows are accounted for
-    # --------------------------------------------------------
-
-    total_rows = (
-        len(train_df)
-        + len(validation_df)
-        + len(test_df)
-    )
-
-    if total_rows == 0:
-        raise ValueError("No data was assigned to the splits.")
 
     # --------------------------------------------------------
     # Verify no group leakage
@@ -276,5 +288,5 @@ if __name__ == "__main__":
     save_data(
         train_df,
         validation_df,
-        test_df
+        test_df,
     )
