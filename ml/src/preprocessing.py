@@ -1,50 +1,80 @@
+
 import numpy as np
 import pandas as pd
+
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.preprocessing import StandardScaler
 
+try:
+    from .config import CHANNELS
+except ImportError:
+    from config import CHANNELS
+
 
 # ============================================================
-# AS7262 CONFIGURATION
+# AS7343 CONFIGURATION
 # ============================================================
 
-WAVELENGTHS = np.array([
-    450,
-    500,
-    550,
-    570,
-    600,
-    650
-], dtype=float)
+# Channels used by the current dataset.
+# F1_405 and F8_745 are excluded because they are constant zero.
 
-CHANNELS = [
-    "ch450",
-    "ch500",
-    "ch550",
-    "ch570",
-    "ch600",
-    "ch650"
+SPECTRAL_CHANNELS = [
+    "F2_425",
+    "FZ_450",
+    "F3_475",
+    "F4_515",
+    "F5_550",
+    "FY_555",
+    "FXL_600",
+    "F6_640",
+    "F7_690",
+    "NIR_855",
 ]
 
+VIS_CHANNEL = "VIS"
+
+# Wavelengths corresponding to SPECTRAL_CHANNELS.
+WAVELENGTHS = np.array([
+    425,
+    450,
+    475,
+    515,
+    550,
+    555,
+    600,
+    640,
+    690,
+    855,
+], dtype=float)
+
 
 # ============================================================
-# PREPROCESSING + FEATURE ENGINEERING
+# AS7343 PREPROCESSOR
 # ============================================================
 
-class AS7262Preprocessor(
+class AS7343Preprocessor(
     BaseEstimator,
     TransformerMixin
 ):
+    """
+    Preprocess individual AS7343 measurements.
+
+    Each input row represents one sensor measurement.
+
+    No aggregation across sample_id is performed here.
+    """
 
     def __init__(
         self,
+        use_raw=True,
         use_normalized=True,
         use_ratios=True,
         use_differences=True,
         use_slopes=True,
-        use_standard_scaling=True
+        use_standard_scaling=True,
     ):
 
+        self.use_raw = use_raw
         self.use_normalized = use_normalized
         self.use_ratios = use_ratios
         self.use_differences = use_differences
@@ -56,7 +86,6 @@ class AS7262Preprocessor(
         self.feature_names_ = None
         self.fitted_ = False
 
-
     # ========================================================
     # INPUT VALIDATION
     # ========================================================
@@ -66,43 +95,56 @@ class AS7262Preprocessor(
         if isinstance(X, pd.DataFrame):
 
             missing = [
-                c for c in CHANNELS
-                if c not in X.columns
+                channel
+                for channel in CHANNELS
+                if channel not in X.columns
             ]
 
             if missing:
                 raise ValueError(
-                    f"Missing AS7262 channels: {missing}"
+                    f"Missing AS7343 channels: {missing}"
                 )
 
-            values = X[CHANNELS].values
+            values = X[CHANNELS].to_numpy(dtype=float)
 
         else:
 
-            values = np.asarray(X)
+            values = np.asarray(X, dtype=float)
 
             if values.ndim == 1:
-
                 values = values.reshape(1, -1)
 
-            if values.shape[1] != 6:
-
+            if values.ndim != 2 or values.shape[1] != len(CHANNELS):
                 raise ValueError(
-                    "AS7262 input must contain exactly "
-                    "6 channels: "
-                    f"{CHANNELS}"
+                    f"AS7343 input must contain exactly "
+                    f"{len(CHANNELS)} channels: {CHANNELS}"
                 )
 
-        values = values.astype(float)
-
         if not np.isfinite(values).all():
-
             raise ValueError(
                 "Input contains NaN or infinite values."
             )
 
         return values
 
+    # ========================================================
+    # SPLIT SPECTRAL CHANNELS AND VIS
+    # ========================================================
+
+    def _get_spectral_values(self, X):
+
+        spectral_indices = [
+            CHANNELS.index(channel)
+            for channel in SPECTRAL_CHANNELS
+        ]
+
+        return X[:, spectral_indices]
+
+    def _get_vis_values(self, X):
+
+        vis_index = CHANNELS.index(VIS_CHANNEL)
+
+        return X[:, [vis_index]]
 
     # ========================================================
     # NORMALIZED SPECTRUM
@@ -113,13 +155,11 @@ class AS7262Preprocessor(
         totals = X.sum(axis=1)
 
         if np.any(totals <= 0):
-
             raise ValueError(
                 "Spectral intensity sum must be greater than zero."
             )
 
         return X / totals[:, None]
-
 
     # ========================================================
     # SPECTRAL RATIOS
@@ -127,26 +167,18 @@ class AS7262Preprocessor(
 
     def _spectral_ratios(self, X):
 
+        numerator = X[:, :-1]
+        denominator = X[:, 1:]
+
         epsilon = 1e-10
 
-        ratios = np.column_stack([
+        safe_denominator = np.where(
+            np.abs(denominator) < epsilon,
+            epsilon,
+            denominator
+        )
 
-            X[:, 0] / (X[:, 1] + epsilon),
-
-            X[:, 1] / (X[:, 2] + epsilon),
-
-            X[:, 2] / (X[:, 3] + epsilon),
-
-            X[:, 3] / (X[:, 4] + epsilon),
-
-            X[:, 4] / (X[:, 5] + epsilon),
-
-            X[:, 0] / (X[:, 5] + epsilon)
-
-        ])
-
-        return ratios
-
+        return numerator / safe_denominator
 
     # ========================================================
     # ADJACENT DIFFERENCES
@@ -154,20 +186,7 @@ class AS7262Preprocessor(
 
     def _spectral_differences(self, X):
 
-        return np.column_stack([
-
-            X[:, 1] - X[:, 0],
-
-            X[:, 2] - X[:, 1],
-
-            X[:, 3] - X[:, 2],
-
-            X[:, 4] - X[:, 3],
-
-            X[:, 5] - X[:, 4]
-
-        ])
-
+        return np.diff(X, axis=1)
 
     # ========================================================
     # SPECTRAL SLOPES
@@ -175,9 +194,7 @@ class AS7262Preprocessor(
 
     def _spectral_slopes(self, X):
 
-        wavelength_differences = np.diff(
-            WAVELENGTHS
-        )
+        wavelength_differences = np.diff(WAVELENGTHS)
 
         intensity_differences = np.diff(
             X,
@@ -189,7 +206,6 @@ class AS7262Preprocessor(
             / wavelength_differences
         )
 
-
     # ========================================================
     # FEATURE GENERATION
     # ========================================================
@@ -199,59 +215,52 @@ class AS7262Preprocessor(
         feature_blocks = []
         feature_names = []
 
+        spectral = self._get_spectral_values(X)
+        vis = self._get_vis_values(X)
+
+        normalized = self._normalized_spectrum(spectral)
 
         # ----------------------------------------------------
-        # 1. NORMALIZED SPECTRAL INTENSITIES
+        # 1. RAW INTENSITIES
+        # ----------------------------------------------------
+
+        if self.use_raw:
+
+            feature_blocks.append(X)
+
+            feature_names.extend(CHANNELS)
+
+        # ----------------------------------------------------
+        # 2. NORMALIZED SPECTRAL INTENSITIES
         # ----------------------------------------------------
 
         if self.use_normalized:
 
-            normalized = self._normalized_spectrum(X)
-
-            feature_blocks.append(
-                normalized
-            )
+            feature_blocks.append(normalized)
 
             feature_names.extend([
-                "norm_450",
-                "norm_500",
-                "norm_550",
-                "norm_570",
-                "norm_600",
-                "norm_650"
+                f"norm_{channel}"
+                for channel in SPECTRAL_CHANNELS
             ])
 
-        else:
-
-            normalized = X
-
-
         # ----------------------------------------------------
-        # 2. SPECTRAL RATIOS
+        # 3. SPECTRAL RATIOS
         # ----------------------------------------------------
 
         if self.use_ratios:
 
-            ratios = self._spectral_ratios(
-                normalized
-            )
+            ratios = self._spectral_ratios(normalized)
 
-            feature_blocks.append(
-                ratios
-            )
+            feature_blocks.append(ratios)
 
             feature_names.extend([
-                "ratio_450_500",
-                "ratio_500_550",
-                "ratio_550_570",
-                "ratio_570_600",
-                "ratio_600_650",
-                "ratio_450_650"
+                f"ratio_{SPECTRAL_CHANNELS[i]}_"
+                f"{SPECTRAL_CHANNELS[i + 1]}"
+                for i in range(len(SPECTRAL_CHANNELS) - 1)
             ])
 
-
         # ----------------------------------------------------
-        # 3. ADJACENT DIFFERENCES
+        # 4. ADJACENT DIFFERENCES
         # ----------------------------------------------------
 
         if self.use_differences:
@@ -260,54 +269,40 @@ class AS7262Preprocessor(
                 normalized
             )
 
-            feature_blocks.append(
-                differences
-            )
+            feature_blocks.append(differences)
 
             feature_names.extend([
-                "diff_450_500",
-                "diff_500_550",
-                "diff_550_570",
-                "diff_570_600",
-                "diff_600_650"
+                f"diff_{SPECTRAL_CHANNELS[i]}_"
+                f"{SPECTRAL_CHANNELS[i + 1]}"
+                for i in range(len(SPECTRAL_CHANNELS) - 1)
             ])
 
-
         # ----------------------------------------------------
-        # 4. SPECTRAL SLOPES
+        # 5. SPECTRAL SLOPES
         # ----------------------------------------------------
 
         if self.use_slopes:
 
-            slopes = self._spectral_slopes(
-                normalized
-            )
+            slopes = self._spectral_slopes(normalized)
 
-            feature_blocks.append(
-                slopes
-            )
+            feature_blocks.append(slopes)
 
             feature_names.extend([
-                "slope_450_500",
-                "slope_500_550",
-                "slope_550_570",
-                "slope_570_600",
-                "slope_600_650"
+                f"slope_{SPECTRAL_CHANNELS[i]}_"
+                f"{SPECTRAL_CHANNELS[i + 1]}"
+                for i in range(len(SPECTRAL_CHANNELS) - 1)
             ])
 
+        if not feature_blocks:
+            raise ValueError(
+                "At least one feature-generation option must be enabled."
+            )
 
-        # ----------------------------------------------------
-        # COMBINE
-        # ----------------------------------------------------
-
-        features = np.column_stack(
-            feature_blocks
-        )
+        features = np.column_stack(feature_blocks)
 
         self.feature_names_ = feature_names
 
         return features
-
 
     # ========================================================
     # FIT
@@ -315,20 +310,17 @@ class AS7262Preprocessor(
 
     def fit(self, X, y=None):
 
-        X = self._validate_input(X)
+        values = self._validate_input(X)
 
-        features = self._create_features(X)
+        features = self._create_features(values)
 
         if self.use_standard_scaling:
 
-            self.scaler.fit(
-                features
-            )
+            self.scaler.fit(features)
 
         self.fitted_ = True
 
         return self
-
 
     # ========================================================
     # TRANSFORM
@@ -337,55 +329,37 @@ class AS7262Preprocessor(
     def transform(self, X):
 
         if not self.fitted_:
-
             raise RuntimeError(
-                "AS7262Preprocessor must be fitted "
-                "before calling transform()."
+                "AS7343Preprocessor must be fitted before transform()."
             )
 
-        X = self._validate_input(X)
+        values = self._validate_input(X)
 
-        features = self._create_features(X)
+        features = self._create_features(values)
 
         if self.use_standard_scaling:
 
-            features = self.scaler.transform(
-                features
-            )
+            features = self.scaler.transform(features)
 
         return features
-
 
     # ========================================================
     # FIT + TRANSFORM
     # ========================================================
 
-    def fit_transform(
-        self,
-        X,
-        y=None
-    ):
+    def fit_transform(self, X, y=None, **fit_params):
 
-        self.fit(X, y)
-
-        return self.transform(X)
-
+        return self.fit(X, y).transform(X)
 
     # ========================================================
     # FEATURE NAMES
     # ========================================================
 
-    def get_feature_names_out(
-        self,
-        input_features=None
-    ):
+    def get_feature_names_out(self, input_features=None):
 
         if self.feature_names_ is None:
-
             raise RuntimeError(
-                "Preprocessor has not been fitted yet."
+                "Preprocessor has not been fitted."
             )
 
-        return np.array(
-            self.feature_names_
-        )
+        return np.array(self.feature_names_)
