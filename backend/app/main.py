@@ -6,7 +6,7 @@ from sqlalchemy import inspect, text
 from app.database.session import engine
 from app.database import models
 from app.api import endpoints_scans, endpoints_batches, endpoints_dashboard
-from app.core.sync_worker import persistent_sync_loop, sync_event
+from app.core.sync_worker import persistent_sync_loop, request_sync
 
 # Create SQLite tables on startup and upgrade older scan databases in place.
 models.Base.metadata.create_all(bind=engine)
@@ -116,10 +116,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Monkey-patch trigger_sync in endpoints_scans to set our asyncio Event
-def trigger_sync():
-    sync_event.set()
-endpoints_scans.trigger_sync = trigger_sync
+# Wake the sync loop when a scan is created.
+endpoints_scans.trigger_sync = request_sync
 
 # Include API Routers
 app.include_router(endpoints_scans.router, prefix="/api/scans", tags=["Scans"])

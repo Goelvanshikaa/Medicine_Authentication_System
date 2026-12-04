@@ -15,6 +15,15 @@ logger = logging.getLogger(__name__)
 
 # This event is set by the API when a new scan arrives
 sync_event = asyncio.Event()
+sync_loop = None
+
+
+def request_sync():
+    """Wake the sync loop safely when called from a request worker thread."""
+    if sync_loop is not None and sync_loop.is_running():
+        sync_loop.call_soon_threadsafe(sync_event.set)
+    else:
+        sync_event.set()
 
 
 def get_sync_wait_seconds(failure_count: int = 0) -> int:
@@ -31,14 +40,15 @@ def get_sync_wait_seconds(failure_count: int = 0) -> int:
 
 def sync_batch():
     """Synchronizes a batch of pending local records to PostgreSQL."""
-    pg_engine = get_postgres_engine()
-    if not pg_engine:
-        logger.debug("No PostgreSQL URL configured. Skipping sync.")
-        return False
-
     local_db = SessionLocal()
+    pg_engine = None
 
     try:
+        pg_engine = get_postgres_engine()
+        if not pg_engine:
+            logger.warning("POSTGRES_URL is not configured; cloud sync skipped.")
+            return False
+
         # Get pending records (bounded batch)
         pending_scans = local_db.query(Scan).filter(Scan.sync_status == "pending").limit(100).all()
         if not pending_scans:
@@ -58,7 +68,8 @@ def sync_batch():
             (:device_id, :scan_id, :batch_id, :medicine_name, :timestamp, {channel_parameters},
              :classification, :confidence_score, :anomaly_score, :classification_status, :anomaly_status, :final_status,
              :number_of_readings, :stability_cv, CAST(:ml_result AS JSONB), :sync_status)
-            ON CONFLICT (device_id, scan_id) DO NOTHING
+            ON CONFLICT (device_id, scan_id) DO UPDATE
+            SET sync_status = EXCLUDED.sync_status
         """)
 
         params = []
@@ -82,7 +93,7 @@ def sync_batch():
                 "number_of_readings": scan.number_of_readings,
                 "stability_cv": scan.stability_cv,
                 "ml_result": json.dumps(scan.ml_result) if scan.ml_result is not None else None,
-                "sync_status": scan.sync_status,
+                "sync_status": "synced",
             })
 
         with pg_engine.begin() as pg_conn:
@@ -98,28 +109,32 @@ def sync_batch():
 
     except Exception as e:
         logger.error(f"Error during synchronization: {e}")
-        # We do not rollback local changes; pending remains pending
+        local_db.rollback()
         return False
     finally:
         local_db.close()
+        if pg_engine is not None:
+            pg_engine.dispose()
 
 
 async def persistent_sync_loop():
     """Runs forever, triggering on an event or periodic timeout."""
+    global sync_loop
+    sync_loop = asyncio.get_running_loop()
     logger.info("Starting persistent synchronization loop...")
     failure_count = 0
 
     while True:
+        synced_any = await asyncio.to_thread(sync_batch)
+        if synced_any:
+            failure_count = 0
+            continue
+
+        failure_count += 1
+
         wait_seconds = get_sync_wait_seconds(failure_count)
         try:
             await asyncio.wait_for(sync_event.wait(), timeout=wait_seconds)
             sync_event.clear()
-            failure_count = 0
         except asyncio.TimeoutError:
             pass
-
-        synced_any = await asyncio.to_thread(sync_batch)
-        if synced_any:
-            failure_count = 0
-        else:
-            failure_count += 1
