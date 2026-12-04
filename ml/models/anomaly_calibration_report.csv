@@ -1,0 +1,7 @@
+medicine,calibration_status,calibration_method,n_reference_samples,n_unique_scores,score_min,score_median,score_max,score_std,genuine_threshold,review_threshold,counterfeit_threshold,validated_for_counterfeit_detection
+Aciloc150,PROVISIONAL_HIGH_THRESHOLDS,loo_maximum_with_permissive_absolute_floors,6,1,0.0,0.0,0.0,0.0,20000.0,100000.0,100000.0,False
+Dolonex,PROVISIONAL_HIGH_THRESHOLDS,loo_maximum_with_permissive_absolute_floors,6,6,3.8731052646238457,5.082017739022539,394.21254391141946,143.50142740491654,20000.0,100000.0,100000.0,False
+Domperidone,PROVISIONAL_HIGH_THRESHOLDS,loo_maximum_with_permissive_absolute_floors,6,3,4.484479838298426,4.652700100343132,6.898833595144206,1.1006320303567505,20000.0,100000.0,100000.0,False
+Etoricoxib,PROVISIONAL_HIGH_THRESHOLDS,loo_maximum_with_permissive_absolute_floors,18,10,2.202425815501781,11.334825987401496,52.510081600511306,11.679573965333768,20000.0,100000.0,100000.0,False
+Meftalspas,PROVISIONAL_HIGH_THRESHOLDS,loo_maximum_with_permissive_absolute_floors,6,2,0.0,0.45454545454545386,0.45454545454545386,0.16939908920452929,20000.0,100000.0,100000.0,False
+Montelukast,PROVISIONAL_HIGH_THRESHOLDS,loo_maximum_with_permissive_absolute_floors,6,2,0.689655172413794,0.689655172413794,7.272727272727267,3.103289948781083,20000.0,100000.0,100000.0,False

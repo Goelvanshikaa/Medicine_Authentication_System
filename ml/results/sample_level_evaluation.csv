@@ -1,0 +1,17 @@
+sample_id,medicine,predicted_medicine,classification_confidence,probability_Aciloc150,probability_Dolonex,probability_Domperidone,probability_Etoricoxib,probability_Meftalspas,probability_Montelukast
+A004,Etoricoxib,Etoricoxib,1.0,0.0,0.0,0.0,1.0,0.0,0.0
+A009,Etoricoxib,Etoricoxib,1.0,0.0,0.0,0.0,1.0,0.0,0.0
+BC002,Meftalspas,Meftalspas,1.0,0.0,0.0,0.0,0.0,1.0,0.0
+BC004,Meftalspas,Meftalspas,1.0,0.0,0.0,0.0,0.0,1.0,0.0
+C001,Montelukast,Montelukast,0.9191666666666667,0.0,0.0,0.0,0.08083333333333334,0.0,0.9191666666666667
+C004,Montelukast,Montelukast,1.0,0.0,0.0,0.0,0.0,0.0,1.0
+CD004,Aciloc150,Aciloc150,1.0,1.0,0.0,0.0,0.0,0.0,0.0
+CD007,Aciloc150,Aciloc150,1.0,1.0,0.0,0.0,0.0,0.0,0.0
+F005,Etoricoxib,Dolonex,0.645,0.0,0.645,0.18,0.16,0.005,0.01
+F006,Etoricoxib,Domperidone,0.8269558491013459,0.0,0.0,0.8269558491013459,0.17304415089865338,0.0,0.0
+F010,Etoricoxib,Etoricoxib,0.704887102003606,0.0,0.0,0.2951128979963939,0.704887102003606,0.0,0.0
+M002,Domperidone,Domperidone,1.0,0.0,0.0,1.0,0.0,0.0,0.0
+M005,Domperidone,Domperidone,1.0,0.0,0.0,1.0,0.0,0.0,0.0
+P003,Dolonex,Dolonex,1.0,0.0,1.0,0.0,0.0,0.0,0.0
+P007,Dolonex,Dolonex,1.0,0.0,1.0,0.0,0.0,0.0,0.0
+Z006,Etoricoxib,Etoricoxib,1.0,0.0,0.0,0.0,1.0,0.0,0.0

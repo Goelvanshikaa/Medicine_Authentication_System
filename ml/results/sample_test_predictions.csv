@@ -1,0 +1,17 @@
+sample_id,actual,predicted
+A004,Etoricoxib,Etoricoxib
+A009,Etoricoxib,Etoricoxib
+BC002,Meftalspas,Meftalspas
+BC004,Meftalspas,Meftalspas
+C001,Montelukast,Montelukast
+C004,Montelukast,Montelukast
+CD004,Aciloc150,Aciloc150
+CD007,Aciloc150,Aciloc150
+F005,Etoricoxib,Etoricoxib
+F006,Etoricoxib,Etoricoxib
+F010,Etoricoxib,Etoricoxib
+M002,Domperidone,Domperidone
+M005,Domperidone,Domperidone
+P003,Dolonex,Dolonex
+P007,Dolonex,Dolonex
+Z006,Etoricoxib,Etoricoxib
